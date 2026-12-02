@@ -857,6 +857,12 @@ async fn custom_roles_grant_exactly_their_permissions() {
         p.get("/api/admin/export").await.status,
         StatusCode::FORBIDDEN
     );
+    // Seeing every team's entries doesn't include admin-only history
+    // (accounts, invites, settings); managing people does.
+    let hist = p.get("/api/activity").await.text;
+    assert!(hist.contains("Private art note"), "{hist}");
+    assert!(!hist.contains("account.joined"), "{hist}");
+    assert!(a.get("/api/activity").await.text.contains("account.joined"));
 
     // A people manager can't escalate: no admin role, no permissions they lack.
     a.post(
@@ -865,6 +871,7 @@ async fn custom_roles_grant_exactly_their_permissions() {
     )
     .await;
     let mut h = invite(&mut a, "recruiter", "Sol", "sol@studio.example").await;
+    assert!(h.get("/api/activity").await.text.contains("account.joined"));
     let r = h.post("/api/invites", json!({ "role": "admin" })).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     let r = h.post("/api/invites", json!({ "role": "viewer" })).await;

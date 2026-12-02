@@ -61,7 +61,9 @@ handles a studio's CI volume comfortably. Details: docs/software-health.md.
 Each write runs in one SQLite transaction with its `activity` row. Edits send
 `expected_updated_at`; a stale edit gets 409 so two people can't silently
 overwrite each other. Archive hides; purge (admin) deletes and redacts the
-title in history.
+title in history. History rows marked `admin` (accounts, invites, settings,
+projects) show only to people with "manage people and roles"; seeing every
+team's entries does not include them.
 
 ## Frontend
 - `api.ts`: fetch wrapper (adds the CSRF header), a small shared query cache,
