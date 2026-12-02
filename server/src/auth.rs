@@ -65,7 +65,7 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
     (
         "people.manage",
         "Manage people and roles",
-        "Invite people, change roles, deactivate accounts, make reset links, and edit roles.",
+        "Invite people, change roles, deactivate accounts, make reset links, edit roles, and see account and settings history.",
     ),
     (
         "info_types.manage",

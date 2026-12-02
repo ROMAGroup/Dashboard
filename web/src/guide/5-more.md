@@ -13,7 +13,7 @@ Once the basics feel easy.
 
 ## History
 
-**History** in the left menu lists every change: who did what, and when. Each item also has its own **History** tab.
+**History** in the left menu lists every change: who did what, and when. Each item also has its own **History** tab. Changes to accounts, invites and settings only show for people who can manage people and roles.
 
 ![History](../../public/guide/history.png)
 
