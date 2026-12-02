@@ -49,6 +49,7 @@ cargo run
 Open http://localhost:8080.
 
 ## Docs
+- [Usage guide](web/src/guide/README.md): how to use it, with pictures (also in the app under Help)
 - [docs/install.md](docs/install.md): installing it on a studio computer
 - [docs/deploy.md](docs/deploy.md): the alternative, a Linux server
 - [docs/google-calendar.md](docs/google-calendar.md): Google Calendar setup

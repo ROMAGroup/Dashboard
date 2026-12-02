@@ -6,6 +6,7 @@ import {
   ChevronDown,
   CircleGauge,
   GanttChart,
+  LifeBuoy,
   History as HistoryIcon,
   Info,
   LayoutDashboard,
@@ -156,6 +157,10 @@ export function Shell({ children }: { children: ReactNode }) {
           )}
         </nav>
         <div className="sidebar-foot">
+          <NavLink to="/help" className="nav-link help-link">
+            <LifeBuoy size={17} aria-hidden />
+            Help and guide
+          </NavLink>
           <Menu
             align="start"
             trigger={({ toggle, open, id }) => (

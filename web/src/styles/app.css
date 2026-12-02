@@ -3720,3 +3720,160 @@ details[open] > summary.suite-head::after {
     max-width: 22ch;
   }
 }
+
+/* ---------- help and usage guide ---------- */
+
+.help-link {
+  margin-bottom: var(--s-1);
+}
+
+.help-page {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 760px);
+  gap: var(--s-10);
+  justify-content: center;
+}
+
+.help-toc {
+  position: sticky;
+  top: calc(56px + var(--s-6));
+  align-self: start;
+}
+
+.help-toc-title {
+  font-size: var(--t-sm);
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: var(--s-2);
+}
+
+.help-toc ol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.help-toc-link {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  color: var(--text-2);
+  font-size: var(--t-md);
+  text-decoration: none;
+}
+
+.help-toc-link:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.help-toc-link.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 500;
+  box-shadow: var(--shadow-sm);
+}
+
+.help-toc-n {
+  color: var(--text-3);
+  font-size: var(--t-sm);
+  min-width: 1ch;
+}
+
+.help-title {
+  font-size: var(--t-2xl);
+  font-weight: 600;
+  margin: var(--s-1) 0 var(--s-5);
+  text-wrap: balance;
+}
+
+.help-prose h2 {
+  margin-top: 2em;
+}
+
+.help-prose > p:first-child {
+  font-size: var(--t-lg);
+  color: var(--text-2);
+}
+
+.help-shot {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: var(--s-4) 0 var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.help-shot-link {
+  display: block;
+  cursor: zoom-in;
+}
+
+.help-shot-link:hover .help-shot {
+  border-color: var(--line-strong);
+}
+
+.help-pager {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s-3);
+  margin-top: var(--s-10);
+  padding-top: var(--s-5);
+  border-top: 1px solid var(--line);
+}
+
+.help-pager-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.help-pager-link > span {
+  display: flex;
+  flex-direction: column;
+}
+
+.help-pager-link.is-next {
+  margin-left: auto;
+  text-align: right;
+}
+
+.help-pager-link:hover {
+  border-color: var(--line-strong);
+}
+
+@media (max-width: 860px) {
+  .help-page {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-5);
+  }
+
+  .help-toc {
+    position: static;
+  }
+
+  .help-toc ol {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .help-toc-link.active {
+    background: var(--accent-soft);
+    box-shadow: none;
+  }
+
+  .help-title {
+    font-size: var(--t-xl);
+  }
+}

@@ -54,6 +54,8 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 | `report-action/` | The GitHub Action that builds and runs `dashboard-report`. |
 | `server/tests/` | API integration tests, including a fake Google server. |
 | `web/src/` | React + TypeScript app. `pages/` per screen, `components/` shared, `styles/` tokens then base then app. |
+| `web/src/guide/`, `web/public/guide/` | The usage guide shown under Help, and its pictures. See "Usage guide" below. |
+| `scripts/guide-shots.sh` | Retakes the guide's pictures from demo data. |
 | `PRODUCT.md`, `DESIGN.md` | Who the app is for and how it looks. Read before any UI change. |
 | `docs/` | Architecture, deployment, Google Calendar setup, software health. |
 | `.claude/skills/impeccable/` | Vendored UI skill. See "UI work" below. |
@@ -82,6 +84,27 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 - **Stack choice:** Rust server per the Handbook; TypeScript + React for the UI,
   because the browser is the platform and its UI tooling is far ahead of Rust's.
   Recorded in the PR that created this repo; belongs in About/decisions.md.
+
+## Usage guide: keep it current, every time
+The guide people read in the app (**Help**) is Markdown in `web/src/guide/`
+(`<n>-<slug>.md`, read in order) with pictures in `web/public/guide/`. It is
+part of the product, not optional docs.
+
+- **Any change to what people see or do updates the guide in the same PR.**
+  New page, button, setting, wording or workflow: edit the chapter that covers
+  it (or add one), then retake pictures with `scripts/guide-shots.sh`
+  (`scripts/guide-shots.sh <shot-name>` for one). New pictures go in the
+  `SHOTS` list in `web/scripts/guide-shots.mjs`.
+- **Write for someone on their first day.** Plain words, short sentences, no
+  code terms (say "the panel on the right", not "drawer"; "who can see it",
+  not "visibility"). Basics first, admin and technical things last. Show a
+  picture for anything that's easier seen than described.
+- **Enforced:** `npm test` checks every picture exists, is taken by the
+  script and is used; CI's `guide` job fails a PR that changes
+  `web/src/pages`, `web/src/components` or `App.tsx` without touching the
+  guide (label `guide not needed` only when nothing visible changed). After a
+  merge to main, the "Guide screenshots" workflow retakes every picture and
+  opens a PR with them.
 
 ## UI work: use the impeccable skill
 `impeccable` is vendored, markdown only, in `.claude/skills/impeccable/`
@@ -114,6 +137,7 @@ removed because it targets marketing sites, not app UI.
 
 ## Before you open a PR
 - Both build-and-test blocks above pass; paste their last lines in the PR.
+- The usage guide covers your change (see "Usage guide").
 - `docs/` and this file are updated if you changed how things work.
 - Changes to auth, roles, visibility, CSRF, cookies or the CSP are called out
   in the PR description under "Security".
