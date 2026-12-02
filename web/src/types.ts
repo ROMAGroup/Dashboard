@@ -11,6 +11,7 @@ export type Permission =
   | "people.manage"
   | "info_types.manage"
   | "integrations.manage"
+  | "projects.manage"
   | "data.export";
 
 export interface RoleDef {
@@ -173,4 +174,209 @@ export interface GoogleStatus {
   account_email?: string;
   last_error?: string | null;
   connected_at?: string;
+}
+
+// ---------- software health ----------
+
+export type HealthStatus = "passing" | "failing" | "unstable" | "stale" | "pending" | "unknown";
+export type CheckState = "passing" | "unstable" | "failing" | "pending" | "missing";
+
+export interface HealthReason {
+  code: string;
+  effect: "fail" | "unstable" | "info";
+  check?: string;
+  message: string;
+}
+
+export interface TestCounts {
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  flaky: number;
+}
+
+export interface CheckEval {
+  name: string;
+  required: boolean;
+  state: CheckState;
+  run_id?: number;
+  attempt?: number;
+  conclusion?: string;
+  from_commit?: string;
+  introduced_by?: string;
+  tests: TestCounts;
+  coverage?: number;
+  duration_ms?: number;
+  flaky: boolean;
+  reasons: HealthReason[];
+}
+
+export interface Evaluation {
+  status: HealthStatus;
+  conclusive_status?: HealthStatus;
+  healthy: boolean | null;
+  commit?: { sha: string; title: string; order_at: string };
+  updated_at?: string;
+  introduced_by?: string;
+  build: HealthStatus;
+  tests: TestCounts;
+  coverage?: number;
+  duration_ms?: number;
+  reasons: HealthReason[];
+  checks: CheckEval[];
+}
+
+export interface ProjectInfo {
+  slug: string;
+  name: string;
+  description: string;
+  repo: string;
+  default_branch: string;
+  branch: string;
+  visibility: "public" | "studio" | "team";
+  team_id: number | null;
+  archived: boolean;
+  url: string;
+  api: string;
+  badges: Record<"health" | "status" | "build" | "tests" | "coverage", string>;
+}
+
+export interface HealthDay {
+  date: string;
+  status: HealthStatus;
+}
+
+export interface Uptime {
+  healthy_pct: number | null;
+  days: HealthDay[];
+}
+
+export interface ProjectListItem extends ProjectInfo {
+  status: Evaluation;
+  uptime: Uptime;
+}
+
+export interface ProjectStatus extends Evaluation {
+  project: ProjectInfo;
+  branch: string;
+}
+
+export interface HistoryPoint {
+  sha: string;
+  title: string;
+  order_at: string;
+  first_seen: string;
+  status: HealthStatus;
+  tests: TestCounts;
+  coverage?: number;
+  duration_ms?: number;
+}
+
+export interface HealthEvent {
+  id: number;
+  at: string;
+  kind: string;
+  branch: string;
+  commit: string | null;
+  run_id: number | null;
+  title: string;
+  detail: Record<string, unknown>;
+}
+
+export interface ProjectHistory {
+  branch: string;
+  days: number;
+  uptime: Uptime;
+  commits: HistoryPoint[];
+  events: HealthEvent[];
+  suites: { name: string; group: string; runs: number; failed_runs: number; failures: number; last_failed_at: string | null; avg_duration_ms: number | null }[];
+  reliability: { check: string; runs: number; succeeded: number; failed: number; success_pct: number }[];
+  flaky: { check: string; test: string; first_seen_at: string; last_seen_at: string; times: number; fixed_at: string | null }[];
+  trends: { check: string; points: { sha: string; at: string; duration_ms: number | null; tests: number; failed: number; coverage: number | null }[] }[];
+  benchmarks: { name: string; points: { sha: string; at: string; value: number; unit: string; lower_is_better: boolean; check: string }[] }[];
+}
+
+export interface RunSummary {
+  id: number;
+  check: string;
+  branch: string;
+  attempt: number;
+  conclusion: "success" | "failure" | "cancelled";
+  provider: string;
+  workflow: string;
+  job: string;
+  ci_run_id: string;
+  url: string;
+  runner: string;
+  event: string;
+  verified: boolean;
+  auth: "oidc" | "token";
+  actor: string;
+  received_at: string;
+  duration_ms: number | null;
+  tests: TestCounts;
+  coverage: number | null;
+  warnings: number;
+  errors: number;
+  commit: string;
+}
+
+export interface CommitDetail extends Evaluation {
+  project: ProjectInfo;
+  branch: string;
+  branches: string[];
+  sha: string;
+  title: string;
+  author: string;
+  first_seen_at: string;
+  is_latest: boolean;
+  newer_commit: string | null;
+  runs: RunSummary[];
+}
+
+export interface SuiteReport {
+  name: string;
+  group?: string;
+  tests: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  duration_ms?: number;
+  failures?: { test: string; message?: string; file?: string; line?: number }[];
+  flaky?: string[];
+}
+
+export interface RunDetail extends RunSummary {
+  project: ProjectInfo;
+  commit_title: string;
+  suites: SuiteReport[] | null;
+  benchmarks: { name: string; value: number; unit: string; lower_is_better: boolean; baseline: number | null }[];
+  coverage_detail: { lines: number; branches?: number } | null;
+  security: { tool: string; critical: number; high: number; medium: number; low: number }[] | null;
+  diagnostics: { errors: number; warnings: number; samples?: string[] } | null;
+  details_purged_at: string | null;
+  tool: string | null;
+}
+
+export interface ProjectToken {
+  id: number;
+  name: string;
+  scope: "ingest" | "read";
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_by: string | null;
+}
+
+export interface ProjectSettings {
+  project: ProjectInfo;
+  description: string;
+  repo_verified: boolean;
+  policy: Record<string, unknown>;
+  default_policy: Record<string, unknown>;
+  badge_key: string | null;
+  tokens: ProjectToken[];
+  oidc_audience: string;
+  ingest_url: string;
 }

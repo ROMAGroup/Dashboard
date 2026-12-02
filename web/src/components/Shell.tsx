@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
+  Activity,
   CalendarRange,
   ChevronDown,
   CircleGauge,
@@ -30,6 +31,7 @@ const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
   { to: "/timeline", label: "Timeline", icon: GanttChart },
   { to: "/calendar", label: "Calendar", icon: CalendarRange },
+  { to: "/projects", label: "Software health", icon: Activity },
 ];
 const LIBRARY = [
   { to: "/notes", label: "Notes", icon: NotebookPen },
