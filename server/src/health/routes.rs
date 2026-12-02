@@ -37,6 +37,7 @@ use crate::auth::{self, CurrentUser};
 use crate::crypto;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
+use crate::model::Visibility;
 
 // ---------- rate limiting ----------
 
@@ -138,7 +139,7 @@ impl Viewer {
     fn can_see(&self, p: &Project) -> bool {
         match self {
             Viewer::Anonymous => p.is_public(),
-            Viewer::User(u) => u.can_view(&p.visibility, p.team_id),
+            Viewer::User(u) => u.can_view(p.visibility, p.team_id),
             Viewer::Token(id) => *id == p.id || p.is_public(),
         }
     }
@@ -1193,7 +1194,7 @@ struct CleanProject {
     description: String,
     repo: String,
     branch: String,
-    visibility: String,
+    visibility: Visibility,
     team_id: Option<i64>,
     policy: Option<String>,
 }
@@ -1237,11 +1238,9 @@ fn clean_project(conn: &Connection, i: &ProjectInput) -> AppResult<CleanProject>
     if !health_report::is_branch(&branch) {
         return Err(AppError::bad("That isn't a valid branch name."));
     }
-    let visibility = i.visibility.as_str();
-    if !matches!(visibility, "public" | "studio" | "team") {
-        return Err(AppError::bad("Visibility must be public, studio or team."));
-    }
-    let team_id = if visibility == "team" {
+    let visibility = Visibility::parse(&i.visibility)
+        .ok_or_else(|| AppError::bad("Visibility must be public, studio or team."))?;
+    let team_id = if visibility == Visibility::Team {
         let id = i
             .team_id
             .ok_or_else(|| AppError::bad("Pick the team that can see this project."))?;
@@ -1272,7 +1271,7 @@ fn clean_project(conn: &Connection, i: &ProjectInput) -> AppResult<CleanProject>
         description: i.description.trim().chars().take(500).collect(),
         repo,
         branch,
-        visibility: visibility.into(),
+        visibility,
         team_id,
         policy,
     })

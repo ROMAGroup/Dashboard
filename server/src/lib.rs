@@ -10,6 +10,7 @@ pub mod error;
 pub mod google;
 pub mod health;
 pub mod ics;
+pub mod model;
 pub mod routes;
 pub mod security;
 pub mod seed;

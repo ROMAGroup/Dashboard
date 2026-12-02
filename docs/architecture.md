@@ -44,6 +44,15 @@ uploader that `report-action/` builds. Tables: `projects`, `project_tokens`,
 report, so changing a policy re-judges history. No Redis or Postgres: SQLite
 handles a studio's CI volume comfortably. Details: docs/software-health.md.
 
+## Org model
+People (`users`), teams (`teams`, `team_members`), roles and permissions,
+and software-health projects follow ROMA's
+[org model](https://github.com/ROMAGroup/About/blob/main/org-model.md).
+Its closed sets (visibility, team kind, lead or member) are enums in
+`server/src/model.rs`; the database and JSON keep the same lowercase strings,
+so no migration was needed. Activity rows have an extra `admin` level that is
+not a record visibility and stays text.
+
 ## Access rules
 - Roles are named sets of permissions (`auth::PERMISSIONS`: add entries, edit
   any entry, archive, see every team's private entries, delete for good,

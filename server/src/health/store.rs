@@ -14,6 +14,7 @@ use super::engine::{self, BenchData, CommitData, Evaluation, RunData, Status, Su
 use super::policy::Policy;
 use crate::db::ts;
 use crate::error::{AppError, AppResult};
+use crate::model::Visibility;
 
 /// How many recent commits on a branch the engine looks at.
 pub const WINDOW: usize = 60;
@@ -28,7 +29,7 @@ pub struct Project {
     #[serde(skip)]
     pub repo_id: Option<String>,
     pub default_branch: String,
-    pub visibility: String,
+    pub visibility: Visibility,
     pub team_id: Option<i64>,
     #[serde(skip)]
     pub policy: Policy,
@@ -48,7 +49,7 @@ impl Project {
             .unwrap_or_else(|| self.default_branch.clone())
     }
     pub fn is_public(&self) -> bool {
-        self.visibility == "public"
+        self.visibility == Visibility::Public
     }
 }
 

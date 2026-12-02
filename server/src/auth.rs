@@ -15,6 +15,7 @@ use crate::AppState;
 use crate::crypto;
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
+use crate::model::{TeamRole, Visibility};
 
 pub const SESSION_DAYS: i64 = 14;
 
@@ -119,7 +120,7 @@ pub fn check_role(conn: &Connection, key: &str) -> AppResult<String> {
 #[derive(Clone, Debug, Serialize)]
 pub struct Membership {
     pub team_id: i64,
-    pub role: String,
+    pub role: TeamRole,
 }
 
 /// The signed-in user, loaded fresh from the database on every request so a
@@ -155,7 +156,7 @@ impl CurrentUser {
     pub fn leads(&self, team_id: i64) -> bool {
         self.teams
             .iter()
-            .any(|m| m.team_id == team_id && m.role == "lead")
+            .any(|m| m.team_id == team_id && m.role == TeamRole::Lead)
     }
     /// SQL condition selecting rows this user may see. `alias` is the table
     /// alias holding `visibility` and `team_id`. Team ids are integers read
@@ -175,12 +176,13 @@ impl CurrentUser {
         }
     }
 
-    pub fn can_view(&self, visibility: &str, team_id: Option<i64>) -> bool {
+    pub fn can_view(&self, visibility: Visibility, team_id: Option<i64>) -> bool {
         match visibility {
-            // 'public' is only used by software-health projects.
-            "studio" | "public" => true,
-            "team" => self.can("entries.view_all") || team_id.is_some_and(|t| self.in_team(t)),
-            _ => self.can("entries.view_all"),
+            // `public` is only used by software-health projects.
+            Visibility::Studio | Visibility::Public => true,
+            Visibility::Team => {
+                self.can("entries.view_all") || team_id.is_some_and(|t| self.in_team(t))
+            }
         }
     }
 }
@@ -428,15 +430,17 @@ mod tests {
             u.visibility_sql("e"),
             "e.visibility IN ('studio', 'public')"
         );
-        assert!(u.can_view("public", None));
+        assert!(u.can_view(Visibility::Public, None));
         u.teams.push(Membership {
             team_id: 3,
-            role: "member".into(),
+            role: TeamRole::Member,
         });
         assert!(u.visibility_sql("e").contains("IN (3)"));
-        assert!(u.can_view("team", Some(3)));
-        assert!(!u.can_view("team", Some(4)));
-        assert!(!u.can_view("admin", None));
+        assert!(u.can_view(Visibility::Team, Some(3)));
+        assert!(!u.can_view(Visibility::Team, Some(4)));
+        // `admin` (activity-only) is not a record visibility, so it cannot
+        // reach can_view at all.
+        assert_eq!(Visibility::parse("admin"), None);
         u.permissions = role_permissions(ADMIN_ROLE, "[]");
         assert_eq!(u.visibility_sql("e"), "1=1");
     }

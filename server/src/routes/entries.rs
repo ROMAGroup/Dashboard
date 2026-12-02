@@ -17,6 +17,7 @@ use crate::activity::{self, Act};
 use crate::auth::CurrentUser;
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
+use crate::model::Visibility;
 use crate::routes::info_types::{self, FieldDef};
 use crate::routes::teams::followed_tags;
 
@@ -51,7 +52,7 @@ pub struct Entry {
     pub status: String,
     pub progress: Option<i64>,
     pub pinned: bool,
-    pub visibility: String,
+    pub visibility: Visibility,
     pub team_id: Option<i64>,
     pub info_type_id: Option<i64>,
     pub parent_id: Option<i64>,
@@ -110,7 +111,7 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
 
 pub fn can_edit(user: &CurrentUser, e: &Entry) -> bool {
     e.source == "dashboard"
-        && user.can_view(&e.visibility, e.team_id)
+        && user.can_view(e.visibility, e.team_id)
         && (user.can("entries.edit")
             || (user.can("entries.create") && e.created_by == Some(user.id)))
 }
@@ -201,7 +202,7 @@ pub fn monitor_status(data: &Value, latest: Option<f64>) -> &'static str {
 
 pub fn load_entry(conn: &Connection, user: &CurrentUser, id: i64) -> AppResult<Entry> {
     let mut e = conn.query_row(&format!("{SELECT} WHERE e.id = ?1"), [id], from_row)?;
-    if !user.can_view(&e.visibility, e.team_id) {
+    if !user.can_view(e.visibility, e.team_id) {
         // Same answer as a missing entry, so ids of private entries don't leak.
         return Err(AppError::NotFound);
     }
@@ -511,7 +512,7 @@ pub struct Clean {
     pub status: String,
     pub progress: Option<i64>,
     pub pinned: bool,
-    pub visibility: String,
+    pub visibility: Visibility,
     pub team_id: Option<i64>,
     pub info_type_id: Option<i64>,
     pub parent_id: Option<i64>,
@@ -749,10 +750,10 @@ pub fn validate(
         )));
     }
 
-    let visibility = input.visibility.clone();
-    if !["studio", "team"].contains(&visibility.as_str()) {
-        return Err(AppError::bad("Visibility must be studio or team."));
-    }
+    let visibility = match Visibility::parse(&input.visibility) {
+        Some(v @ (Visibility::Studio | Visibility::Team)) => v,
+        _ => return Err(AppError::bad("Visibility must be studio or team.")),
+    };
     if let Some(t) = input.team_id {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM teams WHERE id = ?1)",
@@ -763,7 +764,7 @@ pub fn validate(
             return Err(AppError::bad("That team doesn't exist."));
         }
     }
-    if visibility == "team" {
+    if visibility == Visibility::Team {
         let t = input
             .team_id
             .ok_or_else(|| AppError::bad("Pick which team can see this."))?;
@@ -785,7 +786,7 @@ pub fn validate(
         None
     };
     if let Some(p) = input.parent_id {
-        let (pv, pt): (String, Option<i64>) = conn
+        let (pv, pt): (Visibility, Option<i64>) = conn
             .query_row(
                 "SELECT visibility, team_id FROM entries WHERE id = ?1",
                 [p],
@@ -793,7 +794,7 @@ pub fn validate(
             )
             .optional()?
             .ok_or_else(|| AppError::bad("The parent entry doesn't exist."))?;
-        if !user.can_view(&pv, pt) {
+        if !user.can_view(pv, pt) {
             return Err(AppError::bad("The parent entry doesn't exist."));
         }
     }
@@ -935,7 +936,7 @@ pub async fn create(
                 entry_id: Some(id),
                 entry_kind: Some(&kind),
                 entry_title: &c.title,
-                visibility: &c.visibility,
+                visibility: c.visibility.as_str(),
                 team_id: c.team_id,
                 detail: format!("Added a {}", label(&kind)),
             })?;
@@ -984,7 +985,7 @@ pub async fn update(
                     entry_id: Some(id),
                     entry_kind: Some(&old.kind),
                     entry_title: &c.title,
-                    visibility: &c.visibility,
+                    visibility: c.visibility.as_str(),
                     team_id: c.team_id,
                     detail: changes,
                 })?;
@@ -1002,7 +1003,7 @@ fn set_archived(
     archive: bool,
 ) -> AppResult<Entry> {
     let old = load_entry(conn, user, id)?;
-    if !user.can("entries.archive") || !user.can_view(&old.visibility, old.team_id) {
+    if !user.can("entries.archive") || !user.can_view(old.visibility, old.team_id) {
         return Err(AppError::Forbidden);
     }
     if old.source != "dashboard" && !user.can("integrations.manage") {
@@ -1026,7 +1027,7 @@ fn set_archived(
             entry_id: Some(id),
             entry_kind: Some(&old.kind),
             entry_title: &old.title,
-            visibility: &old.visibility,
+            visibility: old.visibility.as_str(),
             team_id: old.team_id,
             detail: String::new(),
         },
@@ -1145,7 +1146,7 @@ pub async fn add_reading(
                 entry_id: Some(id),
                 entry_kind: Some("monitor"),
                 entry_title: &e.title,
-                visibility: &e.visibility,
+                visibility: e.visibility.as_str(),
                 team_id: e.team_id,
                 detail: format!("Logged {}{}{}", fmt_num(input.value), if unit.is_empty() { "" } else { " " }, unit),
             })?;
@@ -1218,7 +1219,7 @@ pub async fn add_comment(
                 entry_id: Some(id),
                 entry_kind: Some(&e.kind),
                 entry_title: &e.title,
-                visibility: &e.visibility,
+                visibility: e.visibility.as_str(),
                 team_id: e.team_id,
                 detail: preview,
             })?;
