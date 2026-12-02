@@ -56,7 +56,10 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
     set(h, "x-frame-options", "DENY");
     set(h, "referrer-policy", "same-origin");
     set(h, "cross-origin-opener-policy", "same-origin");
-    set(h, "cross-origin-resource-policy", "same-origin");
+    // Badges set `cross-origin` themselves so other sites can embed them.
+    if !h.contains_key("cross-origin-resource-policy") {
+        set(h, "cross-origin-resource-policy", "same-origin");
+    }
     set(
         h,
         "permissions-policy",

@@ -16,9 +16,15 @@ This file is the single source of truth for agent instructions here.
 
 ## Build and test
 ```sh
+# Each block runs from the repo root.
 # server (Rust, stable)
 cd server
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+
+# shared crates: report format and the dashboard-report uploader
+for c in crates/health-report crates/dashboard-report; do
+  (cd $c && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+done
 
 # web (Node 20+)
 cd web
@@ -43,10 +49,15 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 |------|-----------------|
 | `server/src/` | axum server: auth, roles, entries, teams, history, ICS feed, Google sync. |
 | `server/migrations/` | SQL migrations, applied in order on start. Never edit a shipped one; add a new file. |
+| `server/src/health/` | Software health: policy, pure engine, badges, OIDC, store, `/v1` routes. See `docs/software-health.md`. |
+| `crates/` | `health-report` (report format, validation, sanitizing) and `dashboard-report` (CI uploader CLI). |
+| `report-action/` | The GitHub Action that builds and runs `dashboard-report`. |
 | `server/tests/` | API integration tests, including a fake Google server. |
 | `web/src/` | React + TypeScript app. `pages/` per screen, `components/` shared, `styles/` tokens then base then app. |
+| `web/src/guide/`, `web/public/guide/` | The usage guide shown under Help, and its pictures. See "Usage guide" below. |
+| `scripts/guide-shots.sh` | Retakes the guide's pictures from demo data. |
 | `PRODUCT.md`, `DESIGN.md` | Who the app is for and how it looks. Read before any UI change. |
-| `docs/` | Architecture, deployment, Google Calendar setup. |
+| `docs/` | Architecture, deployment, Google Calendar setup, software health. |
 | `.claude/skills/impeccable/` | Vendored UI skill. See "UI work" below. |
 
 ## Repo-specific rules
@@ -62,6 +73,10 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
   role key. New abilities get a new key in `auth::PERMISSIONS` (and the
   `Permission` type in `web/src/types.ts`), and nobody may grant a permission
   they don't hold.
+- **Health reports stay summaries.** Never store full logs or environment
+  variables; new report fields go through `health-report`'s `sanitize` and
+  `validate`, with limits. The engine stays pure (no SQL, HTTP or SVG). Health
+  project reads go through `Viewer` + `can_view`; private projects 404.
 - **History is append-only.** Write through `activity::log`; never update or
   delete activity rows except the purge redaction that already exists.
 - **The CSP stays strict** (`script-src 'self'`, no inline scripts or styles in
@@ -69,6 +84,27 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 - **Stack choice:** Rust server per the Handbook; TypeScript + React for the UI,
   because the browser is the platform and its UI tooling is far ahead of Rust's.
   Recorded in the PR that created this repo; belongs in About/decisions.md.
+
+## Usage guide: keep it current, every time
+The guide people read in the app (**Help**) is Markdown in `web/src/guide/`
+(`<n>-<slug>.md`, read in order) with pictures in `web/public/guide/`. It is
+part of the product, not optional docs.
+
+- **Any change to what people see or do updates the guide in the same PR.**
+  New page, button, setting, wording or workflow: edit the chapter that covers
+  it (or add one), then retake pictures with `scripts/guide-shots.sh`
+  (`scripts/guide-shots.sh <shot-name>` for one). New pictures go in the
+  `SHOTS` list in `web/scripts/guide-shots.mjs`.
+- **Write for someone on their first day.** Plain words, short sentences, no
+  code terms (say "the panel on the right", not "drawer"; "who can see it",
+  not "visibility"). Basics first, admin and technical things last. Show a
+  picture for anything that's easier seen than described.
+- **Enforced:** `npm test` checks every picture exists, is taken by the
+  script and is used; CI's `guide` job fails a PR that changes
+  `web/src/pages`, `web/src/components` or `App.tsx` without touching the
+  guide (label `guide not needed` only when nothing visible changed). After a
+  merge to main, the "Guide screenshots" workflow retakes every picture and
+  opens a PR with them.
 
 ## UI work: use the impeccable skill
 `impeccable` is vendored, markdown only, in `.claude/skills/impeccable/`
@@ -99,8 +135,20 @@ anything that runs code. Never add its `scripts/`, hooks or `settings.json`.
 Don't add other design skills without asking Pranav; taste-skill was tried and
 removed because it targets marketing sites, not app UI.
 
+## Merging pull requests
+Always **Squash and merge**: never a merge commit or a rebase merge, so `main`
+stays one commit per PR and nothing committed by mistake on a branch reaches
+its history. Before merging:
+1. Review the branch's full diff and what has landed on `main` since it
+   branched.
+2. Resolve conflicts or problems first (merge `main` into the branch, fix,
+   re-run the checks); CI must be green on the final head.
+3. Squash and merge, then delete the branch.
+Merge only when a person asks for it.
+
 ## Before you open a PR
 - Both build-and-test blocks above pass; paste their last lines in the PR.
+- The usage guide covers your change (see "Usage guide").
 - `docs/` and this file are updated if you changed how things work.
 - Changes to auth, roles, visibility, CSRF, cookies or the CSP are called out
   in the PR description under "Security".

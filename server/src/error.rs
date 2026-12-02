@@ -8,7 +8,11 @@ use serde_json::json;
 pub enum AppError {
     BadRequest(String),
     Unauthorized,
+    /// Not signed in or bad credentials, with a specific message (API clients).
+    Auth(String),
     Forbidden,
+    /// Signed in but not allowed, with a specific message.
+    Denied(String),
     NotFound,
     Conflict(String),
     TooManyRequests,
@@ -52,6 +56,8 @@ impl IntoResponse for AppError {
         let (status, message) = match self {
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "Sign in to continue.".into()),
+            AppError::Auth(m) => (StatusCode::UNAUTHORIZED, m),
+            AppError::Denied(m) => (StatusCode::FORBIDDEN, m),
             AppError::Forbidden => (
                 StatusCode::FORBIDDEN,
                 "You don't have permission to do that.".into(),

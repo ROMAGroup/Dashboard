@@ -1,10 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
+  Activity,
   CalendarRange,
   ChevronDown,
   CircleGauge,
   GanttChart,
+  LifeBuoy,
   History as HistoryIcon,
   Info,
   LayoutDashboard,
@@ -30,6 +32,7 @@ const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
   { to: "/timeline", label: "Timeline", icon: GanttChart },
   { to: "/calendar", label: "Calendar", icon: CalendarRange },
+  { to: "/projects", label: "Software health", icon: Activity },
 ];
 const LIBRARY = [
   { to: "/notes", label: "Notes", icon: NotebookPen },
@@ -154,6 +157,10 @@ export function Shell({ children }: { children: ReactNode }) {
           )}
         </nav>
         <div className="sidebar-foot">
+          <NavLink to="/help" className="nav-link help-link">
+            <LifeBuoy size={17} aria-hidden />
+            Help and guide
+          </NavLink>
           <Menu
             align="start"
             trigger={({ toggle, open, id }) => (

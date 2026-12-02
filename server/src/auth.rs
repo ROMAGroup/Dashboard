@@ -77,6 +77,11 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
         "Connect, configure and disconnect Google Calendar sync.",
     ),
     (
+        "projects.manage",
+        "Manage software projects",
+        "Add projects to software health, edit their policies, and create report and read tokens.",
+    ),
+    (
         "data.export",
         "Export data",
         "Download a JSON export of everything.",
@@ -161,10 +166,10 @@ impl CurrentUser {
         }
         let ids: Vec<String> = self.teams.iter().map(|m| m.team_id.to_string()).collect();
         if ids.is_empty() {
-            format!("{alias}.visibility = 'studio'")
+            format!("{alias}.visibility IN ('studio', 'public')")
         } else {
             format!(
-                "({alias}.visibility = 'studio' OR ({alias}.visibility = 'team' AND {alias}.team_id IN ({})))",
+                "({alias}.visibility IN ('studio', 'public') OR ({alias}.visibility = 'team' AND {alias}.team_id IN ({})))",
                 ids.join(",")
             )
         }
@@ -172,7 +177,8 @@ impl CurrentUser {
 
     pub fn can_view(&self, visibility: &str, team_id: Option<i64>) -> bool {
         match visibility {
-            "studio" => true,
+            // 'public' is only used by software-health projects.
+            "studio" | "public" => true,
             "team" => self.can("entries.view_all") || team_id.is_some_and(|t| self.in_team(t)),
             _ => self.can("entries.view_all"),
         }
@@ -418,7 +424,11 @@ mod tests {
             permissions: role_permissions("member", r#"["entries.create"]"#),
             teams: vec![],
         };
-        assert_eq!(u.visibility_sql("e"), "e.visibility = 'studio'");
+        assert_eq!(
+            u.visibility_sql("e"),
+            "e.visibility IN ('studio', 'public')"
+        );
+        assert!(u.can_view("public", None));
         u.teams.push(Membership {
             team_id: 3,
             role: "member".into(),

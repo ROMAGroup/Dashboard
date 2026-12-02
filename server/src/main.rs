@@ -74,20 +74,23 @@ async fn serve(config: Config) {
         );
     }
 
-    // Housekeeping: expired sessions, invites and OAuth states.
+    // Housekeeping: expired sessions, invites and OAuth states, and
+    // software-health details past their retention.
     let db = state.db.clone();
+    let retention = state.config.health.detail_retention_days;
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
         loop {
             tick.tick().await;
             let _ = db
-                .call(|c| {
+                .call(move |c| {
                     let n = db::now();
                     c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [&n])?;
                     c.execute(
                         "DELETE FROM invites WHERE used_at IS NULL AND expires_at <= ?1",
                         [&n],
                     )?;
+                    dashboard_server::health::store::purge(c, retention, chrono::Utc::now())?;
                     Ok(())
                 })
                 .await;

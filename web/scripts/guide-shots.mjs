@@ -1,0 +1,127 @@
+// Takes every screenshot the usage guide uses, from the fake demo data, in
+// light theme (one set keeps the repository small). Run through scripts/guide-shots.sh, which starts a demo
+// server. The list of pictures lives here; the guide's Markdown refers to
+// them by name (web/public/guide/<name>.png).
+//
+// Needs: GUIDE_URL (the demo server), GUIDE_EMAIL, GUIDE_PASSWORD.
+
+import { mkdir } from "node:fs/promises";
+import { chromium, devices } from "playwright";
+
+const BASE = process.env.GUIDE_URL ?? "http://localhost:8080";
+const OUT = new URL("../public/guide/", import.meta.url).pathname;
+const only = process.argv.slice(2);
+
+const wait = (p) => p.waitForLoadState("networkidle").then(() => p.waitForTimeout(250));
+const go = async (p, path) => {
+  await p.goto(BASE + path);
+  await wait(p);
+};
+
+/** Each shot: where to go, what to do there, and what to capture. */
+const SHOTS = [
+  { name: "overview", run: (p) => go(p, "/") },
+  {
+    name: "new-menu",
+    run: async (p) => {
+      await go(p, "/");
+      await p.getByRole("button", { name: /^New/ }).first().click();
+      await p.waitForTimeout(250);
+    },
+    clip: { x: 0, y: 0, width: 640, height: 480 },
+  },
+  {
+    name: "new-note",
+    run: async (p) => {
+      await go(p, "/notes?new=note");
+      await p.locator(".panel input, .panel textarea").first().fill("Playtest feedback, week 3");
+      await p.waitForTimeout(200);
+    },
+  },
+  {
+    name: "entry-open",
+    run: async (p) => {
+      await go(p, "/meetings");
+      await p.locator(".entry-row").first().click();
+      await wait(p);
+    },
+  },
+  { name: "timeline", run: (p) => go(p, "/timeline") },
+  { name: "calendar", run: (p) => go(p, "/calendar") },
+  { name: "goals", run: (p) => go(p, "/goals") },
+  { name: "monitors", run: (p) => go(p, "/monitors") },
+  {
+    name: "search",
+    run: async (p) => {
+      await go(p, "/");
+      await p.keyboard.press("Control+k");
+      await p.keyboard.type("play");
+      await p.waitForTimeout(500);
+    },
+  },
+  {
+    name: "view-as",
+    run: async (p) => {
+      await go(p, "/");
+      await p.locator(".lens-btn").click();
+      await p.waitForTimeout(250);
+    },
+    clip: { x: 640, y: 0, width: 640, height: 520 },
+  },
+  { name: "history", run: (p) => go(p, "/history") },
+  { name: "teams", run: (p) => go(p, "/teams") },
+  { name: "settings-people", run: (p) => go(p, "/settings/people") },
+  { name: "settings-roles", run: (p) => go(p, "/settings/roles") },
+  { name: "settings-calendar", run: (p) => go(p, "/settings/integrations") },
+  { name: "health-list", run: (p) => go(p, "/projects") },
+  { name: "health-project", run: (p) => go(p, "/projects/engine") },
+  {
+    name: "health-run",
+    run: async (p) => {
+      await go(p, "/projects/engine");
+      await p.locator('a[href*="/runs/"]').first().click();
+      await wait(p);
+    },
+  },
+  { name: "health-settings", run: (p) => go(p, "/projects/engine/settings") },
+  { name: "phone-overview", phone: true, run: (p) => go(p, "/") },
+];
+
+async function signIn(p) {
+  await p.goto(BASE + "/");
+  await p.fill("input[type=email]", process.env.GUIDE_EMAIL);
+  await p.fill("input[type=password]", process.env.GUIDE_PASSWORD);
+  await p.click("button[type=submit]");
+  await p.waitForURL((u) => !u.pathname.startsWith("/sign"), { timeout: 10000 }).catch(() => {});
+  await wait(p);
+}
+
+await mkdir(OUT, { recursive: true });
+const browser = await chromium.launch();
+const problems = [];
+for (const scheme of ["light"]) {
+  for (const phone of [false, true]) {
+    const shots = SHOTS.filter((s) => !!s.phone === phone && (!only.length || only.includes(s.name)));
+    if (!shots.length) continue;
+    const ctx = await browser.newContext({
+      ...(phone ? devices["iPhone 13"] : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }),
+      colorScheme: scheme,
+      reducedMotion: "reduce",
+    });
+    const p = await ctx.newPage();
+    p.on("console", (m) => m.type() === "error" && !/401/.test(m.text()) && problems.push(`${p.url()}: ${m.text()}`));
+    await signIn(p);
+    for (const s of shots) {
+      await s.run(p);
+      const path = `${OUT}${s.name}${scheme === "dark" ? ".dark" : ""}.png`;
+      await p.screenshot({ path, clip: s.clip, animations: "disabled", caret: "hide" });
+      console.log("wrote", path.replace(OUT, "web/public/guide/"));
+    }
+    await ctx.close();
+  }
+}
+await browser.close();
+if (problems.length) {
+  console.error("Console errors while taking screenshots:\n" + problems.join("\n"));
+  process.exit(1);
+}

@@ -1,0 +1,71 @@
+name: Guide screenshots
+
+# After anything that can change the app's look lands on main, retake the
+# usage guide's pictures from demo data and open (or update) a pull request
+# with them. The guide's text is kept current by the "guide" check in CI.
+#
+# Needs: Settings > Actions > General > "Allow GitHub Actions to create and
+# approve pull requests". Pull requests opened by this workflow don't start
+# CI on their own; close and reopen one, or push to it, to run checks.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/src/**"
+      - "web/scripts/guide-shots.mjs"
+      - "server/src/seed.rs"
+      - "server/src/health/seed.rs"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: guide-screenshots
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: scripts/guide-shots.sh
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: bot/guide-screenshots
+        run: |
+          if git diff --quiet -- web/public/guide && [ -z "$(git ls-files --others --exclude-standard web/public/guide)" ]; then
+            echo "Pictures unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add web/public/guide
+          git commit -m "Update usage guide screenshots" -m "Taken by the Guide screenshots workflow from ${GITHUB_SHA}."
+          git push --force origin "$BRANCH"
+          open="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')"
+          if [ -z "$open" ]; then
+            gh pr create --head "$BRANCH" --base main --label "guide not needed" \
+              --title "Update usage guide screenshots" \
+              --body "Retaken automatically from demo data after ${GITHUB_SHA}. Look over the pictures, then squash and merge." \
+              || gh pr create --head "$BRANCH" --base main \
+                   --title "Update usage guide screenshots" \
+                   --body "Retaken automatically from demo data after ${GITHUB_SHA}. Look over the pictures, then squash and merge."
+          fi

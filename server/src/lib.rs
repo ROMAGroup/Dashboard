@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod db;
 pub mod error;
 pub mod google;
+pub mod health;
 pub mod ics;
 pub mod routes;
 pub mod security;
@@ -36,6 +37,8 @@ pub struct AppState {
     /// First-run setup code; `None` once any account exists.
     pub setup_code: Arc<Mutex<Option<String>>>,
     pub http: reqwest::Client,
+    pub oidc: Arc<health::oidc::OidcVerifier>,
+    pub ingest_limiter: Arc<health::routes::RateLimiter>,
 }
 
 impl AppState {
@@ -59,8 +62,15 @@ impl AppState {
             .user_agent("roma-dashboard")
             .build()
             .map_err(|e| e.to_string())?;
+        let oidc = health::oidc::OidcVerifier::new(
+            &config.health.oidc_issuer,
+            &config.health.oidc_audience,
+            &config.health.oidc_jwks_url,
+        );
         Ok(AppState {
             db,
+            oidc: Arc::new(oidc),
+            ingest_limiter: Arc::new(health::routes::RateLimiter::default()),
             config: Arc::new(config),
             limiter: Arc::new(LoginLimiter::default()),
             setup_code: Arc::new(Mutex::new(setup_code)),
@@ -79,6 +89,8 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .nest("/api", routes::api())
+        .nest("/v1", health::routes::v1())
+        .merge(health::routes::badges())
         .route("/feed/{token}", axum::routing::get(routes::calendar::feed));
 
     if let Some(dir) = &state.config.web_dir {

@@ -18,13 +18,13 @@ jobs:
         include:
           - os: ubuntu-latest
             name: linux-x64
-            exe: dashboard-server
+            ext: ""
           - os: macos-latest
             name: macos-arm64
-            exe: dashboard-server
+            ext: ""
           - os: windows-latest
             name: windows-x64
-            exe: dashboard-server.exe
+            ext: .exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -40,12 +40,16 @@ jobs:
       - name: Build server
         working-directory: server
         run: cargo build --release --locked
+      - name: Build report uploader
+        working-directory: crates/dashboard-report
+        run: cargo build --release --locked
       - name: Package
         shell: bash
         run: |
           out=roma-dashboard-${{ matrix.name }}
           mkdir -p "$out"
-          cp "server/target/release/${{ matrix.exe }}" "$out/"
+          cp "server/target/release/dashboard-server${{ matrix.ext }}" "$out/"
+          cp "crates/dashboard-report/target/release/dashboard-report${{ matrix.ext }}" "$out/"
           cp -r web/dist "$out/web"
           cp .env.example "$out/dashboard.env.example"
           cp docs/install.md "$out/INSTALL.md"
@@ -67,7 +71,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          chmod +x roma-dashboard-linux-*/dashboard-server roma-dashboard-macos-*/dashboard-server
+          chmod +x roma-dashboard-linux-*/dashboard-* roma-dashboard-macos-*/dashboard-*
           for d in roma-dashboard-*; do (cd "$d" && zip -qr "../$d.zip" .); done
           gh release create "${{ github.ref_name }}" roma-dashboard-*.zip \
             --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes

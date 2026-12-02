@@ -52,6 +52,22 @@ pub struct Config {
     pub google: Option<GoogleConfig>,
     /// Name shown in the app header and page titles.
     pub studio_name: String,
+    pub health: HealthConfig,
+}
+
+/// Software health: who may send CI reports and how long details are kept.
+#[derive(Clone, Debug)]
+pub struct HealthConfig {
+    /// Audience GitHub Actions OIDC tokens must be issued for. Defaults to the
+    /// public origin.
+    pub oidc_audience: String,
+    pub oidc_issuer: String,
+    pub oidc_jwks_url: String,
+    /// GitHub owners (organisations or users) allowed to send verified
+    /// reports. Empty allows any owner whose repository a project names.
+    pub github_owners: Vec<String>,
+    /// Days to keep failure excerpts and diagnostic samples. Counts stay.
+    pub detail_retention_days: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -179,6 +195,33 @@ impl Config {
             }
         };
 
+        let oidc_issuer = non_empty("HEALTH_OIDC_ISSUER")
+            .unwrap_or_else(|| "https://token.actions.githubusercontent.com".into())
+            .trim_end_matches('/')
+            .to_string();
+        let health = HealthConfig {
+            oidc_audience: non_empty("HEALTH_OIDC_AUDIENCE")
+                .unwrap_or_else(|| public_origin.clone()),
+            oidc_jwks_url: non_empty("HEALTH_OIDC_JWKS_URL")
+                .unwrap_or_else(|| format!("{oidc_issuer}/.well-known/jwks")),
+            oidc_issuer,
+            github_owners: non_empty("HEALTH_GITHUB_OWNERS")
+                .map(|v| {
+                    v.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            detail_retention_days: non_empty("HEALTH_DETAIL_RETENTION_DAYS")
+                .map(|v| {
+                    v.parse()
+                        .map_err(|_| "HEALTH_DETAIL_RETENTION_DAYS must be a number of days")
+                })
+                .transpose()?
+                .unwrap_or(90),
+        };
+
         Ok(Config {
             bind,
             database_path,
@@ -190,6 +233,7 @@ impl Config {
             secret_key,
             google,
             studio_name: non_empty("DASHBOARD_STUDIO_NAME").unwrap_or_else(|| "ROMA".into()),
+            health,
         })
     }
 
@@ -214,6 +258,13 @@ impl Config {
             secret_key: Some([7u8; 32]),
             google: None,
             studio_name: "ROMA".into(),
+            health: HealthConfig {
+                oidc_audience: "http://localhost:8080".into(),
+                oidc_issuer: "https://token.actions.githubusercontent.com".into(),
+                oidc_jwks_url: "http://127.0.0.1:9/jwks".into(),
+                github_owners: vec![],
+                detail_retention_days: 90,
+            },
         }
     }
 }

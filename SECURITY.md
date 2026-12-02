@@ -18,6 +18,8 @@ Found a problem? Tell Pranav privately (not in a public issue).
 | Browser | Strict CSP (`script-src 'self'`, no inline), `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`, HSTS over HTTPS. Links in user content are limited to http, https and mailto. |
 | Secrets at rest | The Google refresh token is encrypted (XChaCha20-Poly1305) with `DASHBOARD_SECRET_KEY`. Data export leaves out password hashes, tokens and Google secrets. |
 | Calendar feed | Per-user secret URL, shows only studio-wide items, can be rotated or turned off. |
+| CI reports | `/v1/ingest` takes a GitHub Actions OIDC token (signature, issuer, audience, repository and its id, owner, commit, run and attempt all checked; each token used once) or a hashed, revocable per-project token, shown as unverified. Reports are size-limited, schema-strict, sanitized (ANSI stripped, secret-looking strings redacted) and never include full logs or environment. Failed authentication is rate limited per IP. See docs/software-health.md. |
+| Public projects | Only projects marked public are readable without signing in (status, API, badges). Private ones answer 404 whether or not they exist; private badges need a rotatable badge key. |
 | Repo | No data, config or secrets are committed; `.gitignore` blocks databases and `.env`. Tests and demo data use fake people at `studio.example`. |
 
 ## Operator checklist
@@ -27,3 +29,6 @@ Found a problem? Tell Pranav privately (not in a public issue).
 - Keep `data/` and `dashboard.env` readable only by the account running the
   app, and back `data/` up.
 - Losing `DASHBOARD_SECRET_KEY` only means reconnecting Google.
+- If CI reports to the Dashboard, expose `/v1/ingest` and the badge paths, set
+  `HEALTH_GITHUB_OWNERS`, and protect workflow files with branch protection:
+  OIDC proves where a report came from, not that the workflow is honest.

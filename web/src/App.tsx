@@ -17,6 +17,8 @@ import { History } from "./pages/History";
 import { Teams, TeamPage } from "./pages/Teams";
 import { Settings } from "./pages/Settings";
 import { Search } from "./pages/Search";
+import { Projects, ProjectPage } from "./pages/Projects";
+import { Help } from "./pages/Help";
 
 export function App() {
   const meta = useQuery<Meta>("/meta");
@@ -57,6 +59,10 @@ export function App() {
           <Route path="/history" element={<History />} />
           <Route path="/teams" element={<Teams />} />
           <Route path="/teams/:id" element={<TeamPage />} />
+          <Route path="/projects" element={<Projects />} />
+          <Route path="/projects/:slug/*" element={<ProjectPage />} />
+          <Route path="/help" element={<Help />} />
+          <Route path="/help/:slug" element={<Help />} />
           <Route path="/search" element={<Search />} />
           <Route path="/settings/*" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />

@@ -26,6 +26,27 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  crates:
+    # The report format and the uploader CLI the GitHub Action builds.
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        crate: [health-report, dashboard-report]
+    defaults:
+      run:
+        working-directory: crates/${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/${{ matrix.crate }}
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
   web:
     runs-on: ubuntu-latest
     defaults:
@@ -43,3 +64,29 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm audit --audit-level=high
+
+  guide:
+    # A change to what people see must update the usage guide in the same PR
+    # (web/src/guide/, plus pictures via scripts/guide-shots.sh). If a change
+    # truly doesn't affect how anyone uses the app, add the label
+    # "guide not needed" to the PR.
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'guide not needed')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: UI changes come with guide changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed="$(git diff --name-only "$BASE"...HEAD)"
+          ui="$(grep -E '^web/src/(pages|components)/|^web/src/App\.tsx$' <<<"$changed" | grep -vE '\.test\.tsx?$' || true)"
+          guide="$(grep -E '^web/src/guide/|^web/public/guide/' <<<"$changed" || true)"
+          if [ -n "$ui" ] && [ -z "$guide" ]; then
+            echo "::error::These files change what people see, but the usage guide (web/src/guide/) wasn't updated:"
+            echo "$ui"
+            echo "Update the guide's text and run scripts/guide-shots.sh, or add the label 'guide not needed' if nothing people do or see changed."
+            exit 1
+          fi
+          echo "OK"
