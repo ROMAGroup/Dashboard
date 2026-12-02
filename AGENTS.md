@@ -47,7 +47,7 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 | `web/src/` | React + TypeScript app. `pages/` per screen, `components/` shared, `styles/` tokens then base then app. |
 | `PRODUCT.md`, `DESIGN.md` | Who the app is for and how it looks. Read before any UI change. |
 | `docs/` | Architecture, deployment, Google Calendar setup. |
-| `.claude/skills/` | Two vendored UI skills. See "UI work" below. |
+| `.claude/skills/impeccable/` | Vendored UI skill. See "UI work" below. |
 
 ## Repo-specific rules
 - **No real data, ever.** No real names, emails, calendar contents, hostnames or
@@ -58,6 +58,10 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 - **Every API change keeps the access rules.** Entries are `studio` or `team`
   visibility; only `auth::visibility_sql` and `auth::can_view` decide who sees
   what. New queries go through them. Add an API test for any new rule.
+- **Permissions, not role names.** Check `user.can("…")` / `can("…")`, never a
+  role key. New abilities get a new key in `auth::PERMISSIONS` (and the
+  `Permission` type in `web/src/types.ts`), and nobody may grant a permission
+  they don't hold.
 - **History is append-only.** Write through `activity::log`; never update or
   delete activity rows except the purge redaction that already exists.
 - **The CSP stays strict** (`script-src 'self'`, no inline scripts or styles in
@@ -66,43 +70,34 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
   because the browser is the platform and its UI tooling is far ahead of Rust's.
   Recorded in the PR that created this repo; belongs in About/decisions.md.
 
-## UI work: how the two skills fit together
-Two third-party design skills are vendored, markdown only, in
-`.claude/skills/` (what was removed and why: each folder's `VENDORED.md`).
-They overlap and partly disagree, so use them in this order and scope:
+## UI work: use the impeccable skill
+`impeccable` is vendored, markdown only, in `.claude/skills/impeccable/`
+(what was removed and why: its `VENDORED.md`). Use it for every UI change, in
+this order:
 
 1. **Read `PRODUCT.md` and `DESIGN.md` first.** They are this project's own
-   rules and win over anything either skill says. If a skill suggests something
-   that contradicts them (a new font, a new accent colour, a hero section),
+   rules and win over anything the skill says. If it suggests something that
+   contradicts them (a new font, a new accent colour, a decorative flourish),
    don't do it; if you think the project rule is wrong, say so in the PR.
-2. **`impeccable` owns every app screen** (overview, timeline, calendar, lists,
-   panels, settings, team pages). These are its **Operate** mode: scanability,
-   consistency and familiar patterns beat expression.
-   - Its launcher is not vendored, so it takes the "Launcher unavailable" path
-     in its `SKILL.md`: read PRODUCT.md and DESIGN.md directly, then the
-     reference file for the task (`reference/operate.md`, `layout.md`,
-     `typeset.md`, `polish.md`, `audit.md`, `harden.md` are the usual ones).
-   - Read `reference/craft-floor.md` immediately before editing any UI code.
-   - Commands that need the launcher (`live`, `generate`, `hooks`, `doctor`,
-     `foundations`, `pin`, `shot`) are unavailable. Don't try them.
-3. **`design-taste-frontend` (taste-skill) is narrow here.** It is written for
-   marketing websites and would push the app toward hero sections, photos and
-   shader effects, which are wrong for a tool people use daily. Use it only:
-   - for the sign-in, first-run setup and invite screens, the one place the
-     app makes a first impression, still inside DESIGN.md's tokens; and
-   - to review UI copy with `references/copy-tells.md` (AI-sounding phrasing)
-     and `references/copy-voice.md`.
-   Ignore its section libraries, photo, scene, effect and gate guidance here.
-   It fits the Website repo far better than this one.
-4. **Check it in a real browser before you call UI work done.** Build, run the
+2. **Work in its Operate mode.** Every screen here is a tool people use daily:
+   scanability, consistency and familiar patterns beat expression.
+3. **Its launcher is not vendored**, so take the "Launcher unavailable" path in
+   its `SKILL.md`: read PRODUCT.md and DESIGN.md directly, then the reference
+   file for the task (`reference/operate.md`, `layout.md`, `typeset.md`,
+   `polish.md`, `audit.md`, `harden.md` are the usual ones). Commands that need
+   the launcher (`live`, `generate`, `hooks`, `doctor`, `foundations`, `pin`,
+   `shot`) are unavailable. Don't try them.
+4. **Read `reference/craft-floor.md` immediately before editing UI code.**
+5. **Check it in a real browser before you call UI work done.** Build, run the
    server with `seed-demo` data, and take Playwright screenshots at 1440x900
    and an iPhone-sized viewport, light and dark. Look at them. Check the
    browser console is free of CSP errors.
 
-Keeping the skills: update them only by re-copying markdown from upstream as
-each `VENDORED.md` describes, and re-read the diff for new hooks, scripts or
-anything that runs code. Never add `scripts/`, `hooks` or `settings.json` from
-either upstream.
+Keeping the skill: update it only by re-copying markdown from upstream as
+`VENDORED.md` describes, and re-read the diff for new hooks, scripts or
+anything that runs code. Never add its `scripts/`, hooks or `settings.json`.
+Don't add other design skills without asking Pranav; taste-skill was tried and
+removed because it targets marketing sites, not app UI.
 
 ## Before you open a PR
 - Both build-and-test blocks above pass; paste their last lines in the PR.

@@ -18,30 +18,97 @@ use crate::error::{AppError, AppResult};
 
 pub const SESSION_DAYS: i64 = 14;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Admin,
-    Member,
-    Viewer,
+/// Every permission a role can grant: key, short label, what it allows.
+/// The built-in `admin` role always has all of them.
+pub const PERMISSIONS: &[(&str, &str, &str)] = &[
+    (
+        "entries.create",
+        "Add entries",
+        "Create notes, meetings, events, goals, milestones, monitors and info.",
+    ),
+    (
+        "entries.edit",
+        "Edit entries",
+        "Change any entry they can see, not only their own.",
+    ),
+    (
+        "entries.archive",
+        "Archive entries",
+        "Archive and restore entries they can see.",
+    ),
+    (
+        "entries.view_all",
+        "See every team's private entries",
+        "See team-only entries of teams they are not in.",
+    ),
+    (
+        "entries.delete",
+        "Delete for good",
+        "Permanently delete archived entries, and remove other people's comments and readings.",
+    ),
+    (
+        "comments.add",
+        "Comment",
+        "Comment on entries they can see.",
+    ),
+    (
+        "readings.log",
+        "Log readings",
+        "Log new values on monitors.",
+    ),
+    (
+        "teams.manage",
+        "Manage teams",
+        "Create, edit and delete any team and its members.",
+    ),
+    (
+        "people.manage",
+        "Manage people and roles",
+        "Invite people, change roles, deactivate accounts, make reset links, and edit roles.",
+    ),
+    (
+        "info_types.manage",
+        "Manage info types",
+        "Create and change info types and their fields.",
+    ),
+    (
+        "integrations.manage",
+        "Manage Google Calendar",
+        "Connect, configure and disconnect Google Calendar sync.",
+    ),
+    (
+        "data.export",
+        "Export data",
+        "Download a JSON export of everything.",
+    ),
+];
+
+pub const ADMIN_ROLE: &str = "admin";
+
+pub fn is_permission(key: &str) -> bool {
+    PERMISSIONS.iter().any(|(k, _, _)| *k == key)
 }
 
-impl Role {
-    pub fn parse(s: &str) -> AppResult<Role> {
-        match s {
-            "admin" => Ok(Role::Admin),
-            "member" => Ok(Role::Member),
-            "viewer" => Ok(Role::Viewer),
-            _ => Err(AppError::bad("Role must be admin, member or viewer.")),
-        }
+/// Parses a role's stored permission list, dropping unknown keys.
+pub fn role_permissions(role_key: &str, stored: &str) -> Vec<String> {
+    if role_key == ADMIN_ROLE {
+        return PERMISSIONS.iter().map(|(k, _, _)| k.to_string()).collect();
     }
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Role::Admin => "admin",
-            Role::Member => "member",
-            Role::Viewer => "viewer",
-        }
-    }
+    let list: Vec<String> = serde_json::from_str(stored).unwrap_or_default();
+    PERMISSIONS
+        .iter()
+        .map(|(k, _, _)| *k)
+        .filter(|k| list.iter().any(|x| x == k))
+        .map(String::from)
+        .collect()
+}
+
+/// Checks a role key exists. Returns it on success.
+pub fn check_role(conn: &Connection, key: &str) -> AppResult<String> {
+    let found: Option<String> = conn
+        .query_row("SELECT key FROM roles WHERE key = ?1", [key], |r| r.get(0))
+        .optional()?;
+    found.ok_or_else(|| AppError::bad("That role doesn't exist."))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -58,16 +125,24 @@ pub struct CurrentUser {
     pub email: String,
     pub name: String,
     pub title: String,
-    pub role: Role,
+    /// Role key, e.g. "admin" or a custom role's key.
+    pub role: String,
+    pub role_name: String,
+    pub permissions: Vec<String>,
     pub teams: Vec<Membership>,
 }
 
 impl CurrentUser {
-    pub fn is_admin(&self) -> bool {
-        self.role == Role::Admin
+    pub fn can(&self, permission: &str) -> bool {
+        debug_assert!(is_permission(permission), "unknown permission {permission}");
+        self.permissions.iter().any(|p| p == permission)
     }
-    pub fn can_write(&self) -> bool {
-        self.role != Role::Viewer
+    pub fn require(&self, permission: &str) -> AppResult<()> {
+        if self.can(permission) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
     }
     pub fn in_team(&self, team_id: i64) -> bool {
         self.teams.iter().any(|m| m.team_id == team_id)
@@ -77,26 +152,11 @@ impl CurrentUser {
             .iter()
             .any(|m| m.team_id == team_id && m.role == "lead")
     }
-    pub fn require_admin(&self) -> AppResult<()> {
-        if self.is_admin() {
-            Ok(())
-        } else {
-            Err(AppError::Forbidden)
-        }
-    }
-    pub fn require_write(&self) -> AppResult<()> {
-        if self.can_write() {
-            Ok(())
-        } else {
-            Err(AppError::Forbidden)
-        }
-    }
-
     /// SQL condition selecting rows this user may see. `alias` is the table
     /// alias holding `visibility` and `team_id`. Team ids are integers read
     /// from the database, so inlining them is safe.
     pub fn visibility_sql(&self, alias: &str) -> String {
-        if self.is_admin() {
+        if self.can("entries.view_all") {
             return "1=1".into();
         }
         let ids: Vec<String> = self.teams.iter().map(|m| m.team_id.to_string()).collect();
@@ -113,8 +173,8 @@ impl CurrentUser {
     pub fn can_view(&self, visibility: &str, team_id: Option<i64>) -> bool {
         match visibility {
             "studio" => true,
-            "team" => self.is_admin() || team_id.is_some_and(|t| self.in_team(t)),
-            _ => self.is_admin(),
+            "team" => self.can("entries.view_all") || team_id.is_some_and(|t| self.in_team(t)),
+            _ => self.can("entries.view_all"),
         }
     }
 }
@@ -122,7 +182,9 @@ impl CurrentUser {
 pub fn load_user(conn: &Connection, user_id: i64) -> AppResult<Option<CurrentUser>> {
     let row = conn
         .query_row(
-            "SELECT id, email, name, title, role FROM users WHERE id = ?1 AND disabled = 0",
+            "SELECT u.id, u.email, u.name, u.title, u.role, r.name, r.permissions
+             FROM users u JOIN roles r ON r.key = u.role
+             WHERE u.id = ?1 AND u.disabled = 0",
             [user_id],
             |r| {
                 Ok((
@@ -131,11 +193,13 @@ pub fn load_user(conn: &Connection, user_id: i64) -> AppResult<Option<CurrentUse
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, email, name, title, role)) = row else {
+    let Some((id, email, name, title, role, role_name, stored)) = row else {
         return Ok(None);
     };
     let mut stmt = conn.prepare("SELECT team_id, role FROM team_members WHERE user_id = ?1")?;
@@ -152,7 +216,9 @@ pub fn load_user(conn: &Connection, user_id: i64) -> AppResult<Option<CurrentUse
         email,
         name,
         title,
-        role: Role::parse(&role)?,
+        permissions: role_permissions(&role, &stored),
+        role,
+        role_name,
         teams,
     }))
 }
@@ -304,12 +370,17 @@ impl LoginLimiter {
 
 /// Client IP: the socket peer, or the first `X-Forwarded-For` hop when the
 /// operator says a trusted proxy sits in front.
+/// The client's IP for rate limiting. Behind a trusted proxy this is the
+/// *last* `X-Forwarded-For` entry, the one our proxy added: earlier entries
+/// come from the client and can be forged.
 pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> Option<IpAddr> {
     if trust_proxy
         && let Some(ip) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .next_back()
             .and_then(|v| v.trim().parse().ok())
     {
         return Some(ip);
@@ -342,7 +413,9 @@ mod tests {
             email: "a@x".into(),
             name: "A".into(),
             title: String::new(),
-            role: Role::Member,
+            role: "member".into(),
+            role_name: "Member".into(),
+            permissions: role_permissions("member", r#"["entries.create"]"#),
             teams: vec![],
         };
         assert_eq!(u.visibility_sql("e"), "e.visibility = 'studio'");
@@ -354,8 +427,30 @@ mod tests {
         assert!(u.can_view("team", Some(3)));
         assert!(!u.can_view("team", Some(4)));
         assert!(!u.can_view("admin", None));
-        u.role = Role::Admin;
+        u.permissions = role_permissions(ADMIN_ROLE, "[]");
         assert_eq!(u.visibility_sql("e"), "1=1");
+    }
+
+    #[test]
+    fn role_permissions_ignore_unknown_keys_and_admin_has_all() {
+        assert_eq!(
+            role_permissions("custom", r#"["readings.log","nope","entries.create"]"#),
+            vec!["entries.create".to_string(), "readings.log".to_string()]
+        );
+        assert_eq!(role_permissions("custom", "not json"), Vec::<String>::new());
+        assert_eq!(role_permissions(ADMIN_ROLE, "[]").len(), PERMISSIONS.len());
+    }
+
+    #[test]
+    fn forwarded_ip_uses_the_entry_our_proxy_added() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", "1.2.3.4, 203.0.113.7".parse().unwrap());
+        let peer = Some("127.0.0.1".parse().unwrap());
+        assert_eq!(
+            client_ip(&h, peer, true),
+            Some("203.0.113.7".parse().unwrap())
+        );
+        assert_eq!(client_ip(&h, peer, false), peer);
     }
 
     #[test]

@@ -791,3 +791,160 @@ async fn export_leaves_out_secrets() {
 fn chrono_today() -> String {
     chrono::Utc::now().format("%Y-%m-%d").to_string()
 }
+
+#[tokio::test]
+async fn custom_roles_grant_exactly_their_permissions() {
+    let app = app();
+    let mut a = admin(&app).await;
+
+    // A producer runs teams and sees every team's private entries, but can't add entries.
+    let r = a
+        .post(
+            "/api/roles",
+            json!({ "name": "Producer", "description": "Runs the schedule",
+                    "permissions": ["teams.manage", "entries.view_all", "comments.add", "not.a.permission"] }),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "unknown permissions are rejected"
+    );
+    let r = a
+        .post(
+            "/api/roles",
+            json!({ "name": "Producer", "permissions": ["teams.manage", "entries.view_all", "comments.add"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["key"], "producer");
+
+    let mut p = invite(&mut a, "producer", "Kit", "kit@studio.example").await;
+    let who = me(&mut p).await;
+    assert_eq!(who["role"], "producer");
+    assert_eq!(who["role_name"], "Producer");
+
+    // Team-only entry in a team the producer isn't in.
+    let t = a
+        .post("/api/teams", json!({ "name": "Art", "kind": "team" }))
+        .await
+        .body["id"]
+        .as_i64()
+        .unwrap();
+    let id = a
+        .post("/api/entries", json!({ "kind": "note", "title": "Private art note", "visibility": "team", "team_id": t }))
+        .await
+        .body["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        p.get(&format!("/api/entries/{id}")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        p.post("/api/teams", json!({ "name": "Audio", "kind": "team" }))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        p.post("/api/entries", json!({ "kind": "note", "title": "Nope" }))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        p.get("/api/admin/export").await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    // A people manager can't escalate: no admin role, no permissions they lack.
+    a.post(
+        "/api/roles",
+        json!({ "name": "Recruiter", "permissions": ["people.manage"] }),
+    )
+    .await;
+    let mut h = invite(&mut a, "recruiter", "Sol", "sol@studio.example").await;
+    let r = h.post("/api/invites", json!({ "role": "admin" })).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = h.post("/api/invites", json!({ "role": "viewer" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = h
+        .post(
+            "/api/roles",
+            json!({ "name": "Super", "permissions": ["data.export"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let r = h
+        .post(&format!("/api/users/{admin_id}/reset-link"), json!({}))
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "can't take over an admin account"
+    );
+    let r = h
+        .put(
+            &format!("/api/users/{admin_id}"),
+            json!({ "name": "Avery", "title": "", "role": "viewer", "disabled": false }),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "can't demote someone more powerful"
+    );
+
+    // The admin role is fixed; built-ins can't be deleted; roles in use can't be deleted.
+    assert_eq!(
+        a.put(
+            "/api/roles/admin",
+            json!({ "name": "Admin", "permissions": [] })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        a.delete("/api/roles/member").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        a.delete("/api/roles/producer").await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Editing a role changes what its holders can do on their next request.
+    let r = a
+        .put(
+            "/api/roles/producer",
+            json!({ "name": "Producer", "permissions": ["teams.manage", "entries.create"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(
+        p.get(&format!("/api/entries/{id}")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        p.post(
+            "/api/entries",
+            json!({ "kind": "note", "title": "Now allowed" })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+
+    let list = a.get("/api/roles").await.body;
+    assert!(list["permissions"].as_array().unwrap().len() >= 10);
+    let keys: Vec<&str> = list["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(&keys[..3], &["admin", "member", "viewer"]);
+}

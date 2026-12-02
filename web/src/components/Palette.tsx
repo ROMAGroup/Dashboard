@@ -34,7 +34,7 @@ const PAGES = [
 ] as const;
 
 export function Palette({ onClose }: { onClose: () => void }) {
-  const { openEntry, openNew, teams, setLens, me } = useApp();
+  const { openEntry, openNew, teams, setLens, can } = useApp();
   const navigate = useNavigate();
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Entry[]>([]);
@@ -68,7 +68,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
       icon: <KindIcon kind={e.kind} />,
       run: () => openEntry(e.id),
     }));
-    if (me.role !== "viewer")
+    if (can("entries.create"))
       for (const k of CREATE_ORDER)
         if (match(`new ${KINDS[k].label}`) || (ql.startsWith("new") && match(KINDS[k].label)))
           out.push({ key: `n${k}`, label: `New ${KINDS[k].label.toLowerCase()}`, icon: <Plus size={16} />, run: () => openNew(k, ql && !ql.startsWith("new") ? {} : {}) });
@@ -79,7 +79,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
     if (ql && results.length === 0)
       out.push({ key: "search", label: `Search for "${q.trim()}"`, icon: <Search size={16} />, run: () => navigate(`/search?q=${encodeURIComponent(q.trim())}`) });
     return out.slice(0, 14);
-  }, [q, results, teams, openEntry, openNew, navigate, setLens, me.role]);
+  }, [q, results, teams, openEntry, openNew, navigate, setLens, can]);
 
   useEffect(() => setActive(0), [items.length, q]);
   useEffect(() => {

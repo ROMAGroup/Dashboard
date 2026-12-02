@@ -26,7 +26,11 @@ configuration live on the studio's server, not here.
 - **History**: every change, by whom and when, per entry and studio-wide.
 - Comments, tags, pinning, archive and restore, full-text search, a command
   palette (Ctrl/Cmd K), keyboard shortcuts, light and dark themes, phone layout.
-- Invite links, roles (admin, member, viewer), JSON export.
+- Invite links; roles with permissions you choose (Admin, Member and Viewer built in, add your own); JSON export.
+
+## Install it
+Runs on one ordinary computer that stays online; everyone else uses a browser.
+See [docs/install.md](docs/install.md).
 
 ## Run it locally (fake data)
 Needs Rust (stable) and Node 20+.
@@ -41,7 +45,8 @@ cargo run
 Open http://localhost:8080.
 
 ## Docs
-- [docs/deploy.md](docs/deploy.md): running it for real
+- [docs/install.md](docs/install.md): installing it on a studio computer
+- [docs/deploy.md](docs/deploy.md): the alternative, a Linux server
 - [docs/google-calendar.md](docs/google-calendar.md): Google Calendar setup
 - [docs/architecture.md](docs/architecture.md): how it works and why
 - [SECURITY.md](SECURITY.md): what protects it

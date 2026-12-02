@@ -120,9 +120,18 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
             "member",
             "Character artist",
         ),
-        ("Kit Marsh", "kit@studio.example", "member", "Game designer"),
+        ("Kit Marsh", "kit@studio.example", "lead", "Game designer"),
         ("Remy Okafor", "remy@studio.example", "viewer", "Advisor"),
     ];
+    // An example custom role.
+    tx.execute(
+        "INSERT INTO roles (key, name, description, permissions, builtin, created_at) VALUES ('lead', 'Lead', ?1, ?2, 0, ?3)",
+        params![
+            "A member who also runs teams and sees every team's private entries.",
+            r#"["entries.create","entries.edit","entries.archive","entries.view_all","comments.add","readings.log","teams.manage"]"#,
+            n
+        ],
+    )?;
     let mut out = vec![];
     for (name, email, role, title) in people {
         let pw = crypto::random_token()[..16].to_string();

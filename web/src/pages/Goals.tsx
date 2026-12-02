@@ -16,7 +16,7 @@ const GROUPS: { status: string[]; title: string }[] = [
 ];
 
 export function Goals() {
-  const { withLens, openNew, me, lens } = useApp();
+  const { withLens, openNew, can, lens } = useApp();
   const [show, setShow] = useState<"active" | "all">("active");
   const { data, loading } = useQuery<Entry[]>(withLens("/entries?kind=goal&sort=date"));
   const goals = data ?? [];
@@ -48,7 +48,7 @@ export function Goals() {
                 { value: "all", label: "Include done" },
               ]}
             />
-            {me.role !== "viewer" && (
+            {can("entries.create") && (
               <Button variant="primary" icon={Plus} onClick={() => openNew("goal", lens ? { team_id: String(lens) } : {})}>
                 New goal
               </Button>
@@ -59,7 +59,7 @@ export function Goals() {
       {loading && !data ? (
         <Skeleton rows={6} />
       ) : goals.length === 0 ? (
-        <Empty icon={Target} title="No goals yet" action={me.role !== "viewer" && <Button size="sm" onClick={() => openNew("goal")}>Set the first goal</Button>}>
+        <Empty icon={Target} title="No goals yet" action={can("entries.create") && <Button size="sm" onClick={() => openNew("goal")}>Set the first goal</Button>}>
           A good goal says what done looks like and has two to five key results.
         </Empty>
       ) : (

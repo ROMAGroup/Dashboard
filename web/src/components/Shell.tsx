@@ -41,7 +41,7 @@ const LIBRARY = [
 ];
 
 export function Shell({ children }: { children: ReactNode }) {
-  const { me, meta, teams, lens, setLens, openNew, team } = useApp();
+  const { me, can, meta, teams, lens, setLens, openNew, team } = useApp();
   const [navOpen, setNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [params] = useSearchParams();
@@ -62,7 +62,7 @@ export function Shell({ children }: { children: ReactNode }) {
         if (e.key === "/") {
           e.preventDefault();
           setPaletteOpen(true);
-        } else if (e.key === "n" && me.role !== "viewer") {
+        } else if (e.key === "n" && can("entries.create")) {
           e.preventDefault();
           openNew("note");
         }
@@ -70,7 +70,7 @@ export function Shell({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [openNew, me.role]);
+  }, [openNew, can]);
 
   const lensTeam = team(lens);
   const myTeams = teams.filter((t) => me.teams.some((m) => m.team_id === t.id));
@@ -93,7 +93,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <span className="studio-name">{meta.studio_name}</span>
           <IconButton icon={X} label="Close navigation" className="only-mobile" onClick={() => setNavOpen(false)} />
         </div>
-        {me.role !== "viewer" && (
+        {can("entries.create") && (
           <Menu
             trigger={({ toggle, open, id }) => (
               <Button variant="primary" icon={Plus} className="new-btn" onClick={toggle} aria-expanded={open} aria-controls={id} aria-haspopup="menu">
@@ -149,7 +149,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {teams.length === 0 && (
             <NavLink to="/teams" className="nav-link nav-muted">
               <UsersRound size={17} aria-hidden />
-              {me.role === "admin" ? "Create a team" : "No teams yet"}
+              {can("teams.manage") ? "Create a team" : "No teams yet"}
             </NavLink>
           )}
         </nav>
@@ -161,7 +161,7 @@ export function Shell({ children }: { children: ReactNode }) {
                 <Avatar name={me.name} size={28} />
                 <span className="me-text">
                   <span className="truncate">{me.name}</span>
-                  <span className="me-role">{me.role}</span>
+                  <span className="me-role">{me.role_name}</span>
                 </span>
                 <ChevronDown size={16} aria-hidden />
               </button>

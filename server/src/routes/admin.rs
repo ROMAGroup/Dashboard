@@ -44,7 +44,7 @@ fn dump(conn: &Connection, table: &str, skip: &[&str]) -> AppResult<Vec<Value>> 
 /// A JSON backup of everything people entered. Password hashes, session,
 /// invite and feed tokens and the Google refresh token are left out.
 pub async fn export(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
-    user.require_admin()?;
+    user.require("data.export")?;
     let body = state
         .db
         .call(|conn| {

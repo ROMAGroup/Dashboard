@@ -2,11 +2,28 @@
 -- Timestamps are RFC 3339 UTC text. Entry dates are either YYYY-MM-DD (all-day)
 -- or RFC 3339 UTC.
 
+-- Roles decide what someone may do. Three are built in; admins can add more.
+-- permissions is a JSON array of permission keys (see auth::PERMISSIONS).
+-- The built-in admin role always has every permission, whatever is stored.
+CREATE TABLE roles (
+    key             TEXT PRIMARY KEY,
+    name            TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    description     TEXT NOT NULL DEFAULT '',
+    permissions     TEXT NOT NULL DEFAULT '[]',
+    builtin         INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL
+);
+INSERT INTO roles (key, name, description, permissions, builtin, created_at) VALUES
+    ('admin', 'Admin', 'Everything, including people, roles, teams and settings.', '[]', 1, '2026-01-01T00:00:00Z'),
+    ('member', 'Member', 'Adds and edits anything they can see.',
+     '["entries.create","entries.edit","entries.archive","comments.add","readings.log"]', 1, '2026-01-01T00:00:00Z'),
+    ('viewer', 'Viewer', 'Reads only.', '[]', 1, '2026-01-01T00:00:00Z');
+
 CREATE TABLE users (
     id              INTEGER PRIMARY KEY,
     email           TEXT NOT NULL UNIQUE,
     name            TEXT NOT NULL,
-    role            TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+    role            TEXT NOT NULL REFERENCES roles(key),
     password_hash   TEXT NOT NULL,
     disabled        INTEGER NOT NULL DEFAULT 0,
     title           TEXT NOT NULL DEFAULT '',
@@ -29,7 +46,7 @@ CREATE TABLE invites (
     id              INTEGER PRIMARY KEY,
     token_hash      TEXT NOT NULL UNIQUE,
     email           TEXT,
-    role            TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+    role            TEXT NOT NULL REFERENCES roles(key) ON DELETE CASCADE,
     created_by      INTEGER NOT NULL REFERENCES users(id),
     created_at      TEXT NOT NULL,
     expires_at      TEXT NOT NULL,

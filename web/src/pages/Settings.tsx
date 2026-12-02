@@ -5,14 +5,16 @@ import { api, clearCache, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { timeAgo } from "../lib/dates";
 import { readTheme, saveTheme, type ThemePref } from "../lib/theme";
-import type { FieldDef, FieldType, GoogleStatus, InfoType, User } from "../types";
+import type { FieldDef, FieldType, GoogleStatus, InfoType, Permission, PermissionDef, RoleDef, User } from "../types";
 import { Segmented } from "../components/inputs";
 import { PageHeader, Section } from "../components/Page";
 import { Avatar, Badge, Button, ConfirmButton, ErrorNote, Field, IconButton, toast } from "../components/ui";
 
 export function Settings() {
-  const { me } = useApp();
-  const admin = me.role === "admin";
+  const { can } = useApp();
+  const people = can("people.manage");
+  const infoTypes = can("info_types.manage");
+  const data = can("data.export");
   return (
     <div className="page settings">
       <PageHeader title="Settings" />
@@ -20,17 +22,19 @@ export function Settings() {
         <nav className="settings-nav" aria-label="Settings">
           <NavLink end to="/settings">Your account</NavLink>
           <NavLink to="/settings/integrations">Calendar</NavLink>
-          {admin && <NavLink to="/settings/people">People</NavLink>}
-          {admin && <NavLink to="/settings/info-types">Info types</NavLink>}
-          {admin && <NavLink to="/settings/data">Data</NavLink>}
+          {people && <NavLink to="/settings/people">People</NavLink>}
+          {people && <NavLink to="/settings/roles">Roles</NavLink>}
+          {infoTypes && <NavLink to="/settings/info-types">Info types</NavLink>}
+          {data && <NavLink to="/settings/data">Data</NavLink>}
         </nav>
         <div className="settings-body">
           <Routes>
             <Route index element={<Account />} />
             <Route path="integrations" element={<Integrations />} />
-            {admin && <Route path="people" element={<People />} />}
-            {admin && <Route path="info-types" element={<InfoTypes />} />}
-            {admin && <Route path="data" element={<DataSettings />} />}
+            {people && <Route path="people" element={<People />} />}
+            {people && <Route path="roles" element={<Roles />} />}
+            {infoTypes && <Route path="info-types" element={<InfoTypes />} />}
+            {data && <Route path="data" element={<DataSettings />} />}
             <Route path="*" element={<Navigate to="/settings" replace />} />
           </Routes>
         </div>
@@ -142,7 +146,7 @@ function Account() {
 }
 
 function Integrations() {
-  const { me, meta } = useApp();
+  const { can, meta } = useApp();
   const feed = useQuery<{ enabled: boolean }>("/me/calendar-feed");
   const [feedUrl, setFeedUrl] = useState<string | null>(null);
   const feedMut = useMutation();
@@ -199,7 +203,7 @@ function Integrations() {
               Connect one Google calendar to the studio. Meetings, events and milestones everyone can see are copied to it, and events added in Google show up here. Team-only entries never leave the dashboard.
             </p>
             {googleError && <ErrorNote>{googleError}</ErrorNote>}
-            {me.role === "admin" ? (
+            {can("integrations.manage") ? (
               <Button variant="primary" busy={gm.busy} onClick={() => gm.run(() => api.post<{ url: string }>("/google/connect")).then((r) => r && window.location.assign(r.url))}>
                 Connect Google Calendar
               </Button>
@@ -228,14 +232,14 @@ function Integrations() {
             {g.last_error && <ErrorNote>Last sync failed: {g.last_error}</ErrorNote>}
             {googleError && <ErrorNote>{googleError}</ErrorNote>}
             <div className="form-actions">
-              {me.role !== "viewer" && (
+              {(can("integrations.manage") || can("entries.create")) && (
                 <Button icon={RefreshCw} busy={gm.busy} onClick={() => gm.run(() => api.post("/google/sync")).then((r) => r && toast("Synced"))}>
                   Sync now
                 </Button>
               )}
-              {me.role === "admin" && <ConfirmButton label="Disconnect" confirm="Disconnect Google? Events already copied stay in Google." onConfirm={() => gm.run(() => api.del("/google"))} />}
+              {can("integrations.manage") && <ConfirmButton label="Disconnect" confirm="Disconnect Google? Events already copied stay in Google." onConfirm={() => gm.run(() => api.del("/google"))} />}
             </div>
-            {me.role === "admin" && (
+            {can("integrations.manage") && (
               <form
                 className="copy-row"
                 onSubmit={(e) => {
@@ -247,7 +251,7 @@ function Integrations() {
                 <Button type="submit">Use this calendar</Button>
               </form>
             )}
-            {me.role === "admin" && <p className="hint">Use "primary" for the account's main calendar, or a shared calendar's ID from its settings in Google Calendar. A dedicated studio calendar is cleaner.</p>}
+            {can("integrations.manage") && <p className="hint">Use "primary" for the account's main calendar, or a shared calendar's ID from its settings in Google Calendar. A dedicated studio calendar is cleaner.</p>}
             <ErrorNote>{gm.error}</ErrorNote>
           </div>
         )}
@@ -267,8 +271,13 @@ interface Invite {
 }
 
 function People() {
-  const { me } = useApp();
+  const { me, can } = useApp();
   const users = useQuery<User[]>("/users").data ?? [];
+  const roleData = useQuery<{ roles: RoleDef[] }>("/roles").data;
+  const roles = roleData?.roles ?? [];
+  const roleName = (key: string) => roles.find((r) => r.key === key)?.name ?? key;
+  // You can only hand out roles whose permissions you hold yourself.
+  const grantable = (r: RoleDef) => r.permissions.every((p) => can(p));
   const invites = useQuery<Invite[]>("/invites").data ?? [];
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("member");
@@ -293,9 +302,11 @@ function People() {
         <form className="invite-form" onSubmit={invite}>
           <input type="email" aria-label="Email (optional)" placeholder="Email (optional, locks the invite to it)" value={email} onChange={(e) => setEmail(e.target.value)} />
           <select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="member">Member: can add and edit</option>
-            <option value="viewer">Viewer: read only</option>
-            <option value="admin">Admin: everything</option>
+            {roles.filter(grantable).map((r) => (
+              <option key={r.key} value={r.key}>
+                {r.description ? `${r.name}: ${r.description.replace(/\.$/, "").toLowerCase()}` : r.name}
+              </option>
+            ))}
           </select>
           <Button type="submit" variant="primary" icon={UserPlus} busy={m.busy}>
             Create invite link
@@ -321,7 +332,7 @@ function People() {
             {invites.map((i) => (
               <li key={i.id}>
                 <span>
-                  {i.reset_for ? `Password reset for ${i.reset_for}` : i.email ?? "Open invite"} · <Badge tone="muted">{i.role}</Badge>
+                  {i.reset_for ? `Password reset for ${i.reset_for}` : i.email ?? "Open invite"} · <Badge tone="muted">{roleName(i.role)}</Badge>
                   <span className="muted"> · by {i.created_by_name}, expires {timeAgo(i.expires_at).replace(" ago", "")}</span>
                 </span>
                 <IconButton icon={Trash2} label="Revoke link" onClick={() => m.run(() => api.del(`/invites/${i.id}`))} />
@@ -358,15 +369,24 @@ function People() {
                     </span>
                   </td>
                   <td>
-                    <select aria-label={`Role of ${u.name}`} value={u.role} onChange={(e) => update(u, { role: e.target.value as User["role"] })}>
-                      <option value="admin">Admin</option>
-                      <option value="member">Member</option>
-                      <option value="viewer">Viewer</option>
+                    <select
+                      aria-label={`Role of ${u.name}`}
+                      value={u.role}
+                      disabled={!roles.some((r) => r.key === u.role && grantable(r))}
+                      onChange={(e) => update(u, { role: e.target.value })}
+                    >
+                      {roles
+                        .filter((r) => grantable(r) || r.key === u.role)
+                        .map((r) => (
+                          <option key={r.key} value={r.key}>
+                            {r.name}
+                          </option>
+                        ))}
                     </select>
                   </td>
                   <td className="hide-sm muted">{u.last_login_at ? timeAgo(u.last_login_at) : "Never"}</td>
                   <td className="actions-cell">
-                    {u.id !== me.id && (
+                    {u.id !== me.id && roles.some((r) => r.key === u.role && grantable(r)) && (
                       <>
                         <Button
                           size="sm"
@@ -390,7 +410,9 @@ function People() {
             </tbody>
           </table>
         </div>
-        <p className="hint">Admins manage people, teams, info types and Google. Members add and edit anything they can see. Viewers read only. Team-only entries are visible to that team and admins.</p>
+        <p className="hint">
+          What each role can do is set under <NavLink to="/settings/roles">Roles</NavLink>. Team-only entries are visible to that team and to roles that can see every team's private entries.
+        </p>
       </Section>
     </>
   );
@@ -509,6 +531,136 @@ function InfoTypeForm({ type, onDone }: { type?: InfoType; onDone: () => void })
         {type && type.entry_count === 0 && (
           <ConfirmButton label="Delete" icon={Trash2} confirm="Delete this info type?" onConfirm={() => m.run(() => api.del(`/info-types/${type.id}`)).then((r) => r && onDone())} />
         )}
+      </div>
+    </form>
+  );
+}
+
+function Roles() {
+  const { data } = useQuery<{ roles: RoleDef[]; permissions: PermissionDef[] }>("/roles");
+  const [editing, setEditing] = useState<string | null>(null);
+  const roles = data?.roles ?? [];
+  const perms = data?.permissions ?? [];
+  const m = useMutation();
+  return (
+    <>
+      <Section
+        title="Roles"
+        action={
+          editing !== "new" && (
+            <Button size="sm" icon={Plus} onClick={() => setEditing("new")}>
+              New role
+            </Button>
+          )
+        }
+      >
+        <p className="muted">A role decides what someone can do. Admin, Member and Viewer come built in; add your own for jobs like Producer or Contractor, and tick what each may do.</p>
+        {editing === "new" && (
+          <div className="inline-panel">
+            <RoleForm perms={perms} onDone={() => setEditing(null)} />
+          </div>
+        )}
+        <ul className="role-list">
+          {roles.map((r) => (
+            <li key={r.key} className="role-item">
+              {editing === r.key ? (
+                <RoleForm role={r} perms={perms} onDone={() => setEditing(null)} />
+              ) : (
+                <>
+                  <div className="role-head">
+                    <strong>{r.name}</strong>
+                    {r.builtin && <Badge tone="muted">Built in</Badge>}
+                    <span className="muted">
+                      {r.user_count} {r.user_count === 1 ? "person" : "people"}
+                    </span>
+                    <span className="grow" />
+                    {!r.locked && (
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(r.key)}>
+                        Edit
+                      </Button>
+                    )}
+                    {!r.builtin && (
+                      <ConfirmButton
+                        label="Delete"
+                        icon={Trash2}
+                        confirm={`Delete ${r.name}? Unused invite links for it stop working.`}
+                        onConfirm={() => m.run(() => api.del(`/roles/${r.key}`)).then((x) => x && toast("Role deleted"))}
+                      />
+                    )}
+                  </div>
+                  {r.description && <p className="role-desc">{r.description}</p>}
+                  <p className="role-perms">
+                    {r.locked
+                      ? "Every permission, always."
+                      : r.permissions.length
+                        ? r.permissions.map((p) => perms.find((x) => x.key === p)?.label ?? p).join(" · ")
+                        : "Read only."}
+                  </p>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+        <ErrorNote>{m.error}</ErrorNote>
+        <p className="hint">Everyone can read anything shared with the whole studio. You can only give a role permissions you have yourself, and only change roles that aren't more powerful than yours.</p>
+      </Section>
+    </>
+  );
+}
+
+function RoleForm({ role, perms, onDone }: { role?: RoleDef; perms: PermissionDef[]; onDone: () => void }) {
+  const { can } = useApp();
+  const [name, setName] = useState(role?.name ?? "");
+  const [description, setDescription] = useState(role?.description ?? "");
+  const [chosen, setChosen] = useState<Permission[]>(role?.permissions ?? ["entries.create", "comments.add"]);
+  const m = useMutation();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const body = { name, description, permissions: chosen };
+    const r = await m.run(() => (role ? api.put(`/roles/${role.key}`, body) : api.post("/roles", body)));
+    if (r) {
+      toast(role ? "Role saved" : "Role created");
+      onDone();
+    }
+  };
+  return (
+    <form className="stack" onSubmit={submit}>
+      <div className="row-2">
+        <Field label="Name" hint={role?.builtin ? "Built-in roles keep their name." : undefined}>
+          {(id) => <input id={id} required maxLength={40} value={name} disabled={role?.builtin} onChange={(e) => setName(e.target.value)} autoFocus={!role} placeholder="Producer" />}
+        </Field>
+        <Field label="What it's for">
+          {(id) => <input id={id} maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Runs the schedule and the teams" />}
+        </Field>
+      </div>
+      <fieldset className="perm-grid">
+        <legend>What people with this role can do</legend>
+        {perms.map((p) => {
+          const mine = can(p.key);
+          return (
+            <label key={p.key} className={`perm ${mine ? "" : "is-locked"}`} title={mine ? undefined : "You don't have this permission, so you can't give it."}>
+              <input
+                type="checkbox"
+                checked={chosen.includes(p.key)}
+                disabled={!mine}
+                onChange={(e) => setChosen((c) => (e.target.checked ? [...c, p.key] : c.filter((x) => x !== p.key)))}
+              />
+              <span>
+                <span className="perm-label">{p.label}</span>
+                <span className="perm-desc">{p.description}</span>
+              </span>
+            </label>
+          );
+        })}
+      </fieldset>
+      <ErrorNote>{m.error}</ErrorNote>
+      <div className="form-actions">
+        <Button type="submit" variant="primary" busy={m.busy}>
+          {role ? "Save role" : "Create role"}
+        </Button>
+        <Button type="button" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
       </div>
     </form>
   );

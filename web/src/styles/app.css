@@ -2831,6 +2831,90 @@ details.panel-section > summary {
   margin-bottom: var(--s-4);
 }
 
+.role-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  margin-top: var(--s-2);
+}
+
+.role-item {
+  padding: var(--s-3) var(--s-4);
+}
+
+.role-item + .role-item {
+  border-top: 1px solid var(--line);
+}
+
+.role-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--t-md);
+}
+
+.role-desc {
+  font-size: var(--t-md);
+  color: var(--text-2);
+  margin-top: 2px;
+}
+
+.role-perms {
+  font-size: var(--t-sm);
+  color: var(--text-3);
+  margin-top: 4px;
+}
+
+.perm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--s-2) var(--s-4);
+}
+
+.perm-grid legend {
+  grid-column: 1 / -1;
+}
+
+.perm {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.perm:hover {
+  background: var(--surface-2);
+}
+
+.perm input {
+  margin-top: 2px;
+}
+
+.perm > span {
+  display: flex;
+  flex-direction: column;
+}
+
+.perm-label {
+  font-size: var(--t-md);
+  font-weight: 500;
+}
+
+.perm-desc {
+  font-size: var(--t-sm);
+  color: var(--text-3);
+}
+
+.perm.is-locked {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* ---------- auth ---------- */
 
 .auth {

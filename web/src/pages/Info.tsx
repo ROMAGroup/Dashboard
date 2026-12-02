@@ -37,7 +37,7 @@ function cell(f: FieldDef, v: unknown, userName: (id: number) => string): React.
 export function InfoPage() {
   const { typeId } = useParams();
   const navigate = useNavigate();
-  const { withLens, openNew, openEntry, me, userName, lens } = useApp();
+  const { withLens, openNew, openEntry, can, userName, lens } = useApp();
   const types = useQuery<InfoType[]>("/info-types");
   const list = types.data ?? [];
   const current = list.find((t) => String(t.id) === typeId) ?? list[0];
@@ -52,9 +52,9 @@ export function InfoPage() {
         <Empty
           icon={Info}
           title="No info types yet"
-          action={me.role === "admin" ? <Button size="sm" onClick={() => navigate("/settings/info-types")}>Create an info type</Button> : undefined}
+          action={can("info_types.manage") ? <Button size="sm" onClick={() => navigate("/settings/info-types")}>Create an info type</Button> : undefined}
         >
-          {me.role === "admin" ? "Decide what you want to keep track of, and which fields each one has." : "An admin can set up info types in Settings."}
+          {can("info_types.manage") ? "Decide what you want to keep track of, and which fields each one has." : "Someone who manages info types can set them up in Settings."}
         </Empty>
       </div>
     );
@@ -67,12 +67,12 @@ export function InfoPage() {
         lead={current.description || "Structured info the studio keeps."}
         actions={
           <>
-            {me.role === "admin" && (
+            {can("info_types.manage") && (
               <Button variant="ghost" icon={Settings2} onClick={() => navigate(`/settings/info-types?edit=${current.id}`)}>
                 Edit fields
               </Button>
             )}
-            {me.role !== "viewer" && (
+            {can("entries.create") && (
               <Button variant="primary" icon={Plus} onClick={() => openNew("info", { info_type: String(current.id), ...(lens ? { team_id: String(lens) } : {}) })}>
                 Add to {current.name}
               </Button>

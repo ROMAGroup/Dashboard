@@ -17,26 +17,35 @@ Use a **dedicated shared calendar** (for example "ROMA studio") rather than
 someone's personal primary calendar.
 
 ## One-time setup (Google Cloud)
-1. Go to https://console.cloud.google.com/ and create a project (any name).
+This works with an ordinary Google account (Gmail); no Google Workspace
+needed. Use the account that owns the studio calendar.
+
+1. Go to https://console.cloud.google.com/ and create a project (any name,
+   e.g. "ROMA Dashboard").
 2. **APIs & Services > Library**: enable **Google Calendar API**.
-3. **APIs & Services > OAuth consent screen**: choose *Internal* if the studio
-   uses Google Workspace, otherwise *External* and add the connecting
-   account as a test user. Scopes needed:
-   `openid`, `email`, `https://www.googleapis.com/auth/calendar.events`.
+3. **APIs & Services > OAuth consent screen** (called "Google Auth Platform"
+   in newer consoles):
+   - User type **External**. App name "ROMA Dashboard", your email as support
+     and developer contact.
+   - Scopes: `openid`, `email`, `https://www.googleapis.com/auth/calendar.events`.
+   - Under **Audience**, click **Publish app** so it is "In production".
+     Leave it unverified; you don't need Google's review for a handful of
+     users. (In "Testing" mode Google expires the connection every 7 days.)
 4. **APIs & Services > Credentials > Create credentials > OAuth client ID**:
    type *Web application*. Authorised redirect URI:
-   `https://<your dashboard origin>/api/google/callback`
+   `https://<your dashboard address>/api/google/callback`
    (must match `DASHBOARD_PUBLIC_ORIGIN` exactly).
-5. Copy the client ID and secret into the server's environment (never the repo):
+5. Put the client ID and secret in `dashboard.env` (never in the repo):
    ```sh
    GOOGLE_CLIENT_ID=...apps.googleusercontent.com
    GOOGLE_CLIENT_SECRET=...
-   DASHBOARD_SECRET_KEY=$(dashboard-server gen-key)   # once; keep it
-   # optional
-   GOOGLE_REDIRECT_URL=https://dashboard.example.com/api/google/callback
-   GOOGLE_SYNC_MINUTES=15
+   DASHBOARD_SECRET_KEY=...   # from: dashboard-server gen-key (once; keep it)
    ```
-6. Restart the server.
+6. Restart the app.
+
+When you connect, Google shows "Google hasn't verified this app". That is
+expected for your own unpublished-for-review app: click **Advanced > Go to ROMA
+Dashboard (unsafe)** and approve. Only the admin who connects sees this.
 
 ## Connecting (in the app)
 1. Sign in as an admin and open **Settings > Calendar**.
@@ -51,7 +60,3 @@ someone's personal primary calendar.
   changes or is lost, disconnect and connect again.
 - Changing the calendar ID resets the sync state; the next run is a full sync.
 - Errors from Google show in Settings > Calendar and in the server log.
-- An *External* app in testing mode issues refresh tokens that expire after
-  7 days. Publish the consent screen (no verification is needed for an
-  internal-sized user count, Google will show a warning) or use Workspace
-  *Internal* to avoid reconnecting weekly.

@@ -1,8 +1,9 @@
-# Deploying
+# Deploying on a Linux server
 
-The server is one binary plus the built web folder and a SQLite file. Anything
-that runs a Linux process behind HTTPS works: a small VPS, a home server, a
-Raspberry Pi.
+The normal setup is one studio computer with a tunnel: see
+[install.md](install.md). This page is the alternative for a Linux server or
+VPS with its own domain. The server is one binary plus the built web folder
+and a SQLite file.
 
 ## Build
 ```sh

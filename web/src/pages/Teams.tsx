@@ -11,7 +11,7 @@ import { Avatar, Badge, Button, ConfirmButton, Dot, Empty, ErrorNote, Field, Ico
 import { Overview } from "./Overview";
 
 export function Teams() {
-  const { teams, me, userName } = useApp();
+  const { teams, me, can, userName } = useApp();
   const [creating, setCreating] = useState(false);
   return (
     <div className="page narrow">
@@ -19,7 +19,7 @@ export function Teams() {
         title="Teams"
         lead="Teams, roles and projects. Each one sees what's assigned to it plus anything tagged with the tags it follows."
         actions={
-          me.role === "admin" &&
+          can("teams.manage") &&
           !creating && (
             <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
               New team
@@ -34,7 +34,7 @@ export function Teams() {
       )}
       {teams.length === 0 && !creating ? (
         <Empty icon={UsersRound} title="No teams yet">
-          {me.role === "admin" ? "Create a team for each group that needs its own view: Art, Engine, Design, a project, or a role like Producer." : "An admin can create teams."}
+          {can("teams.manage") ? "Create a team for each group that needs its own view: Art, Engine, Design, a project, or a role like Producer." : "Someone who manages teams can create them."}
         </Empty>
       ) : (
         <ul className="team-list">
@@ -128,7 +128,7 @@ function TeamForm({ team, onDone }: { team?: Team; onDone: (id?: number) => void
 
 export function TeamPage() {
   const { id } = useParams();
-  const { team, me, users, userName, setLens, lens } = useApp();
+  const { team, me, can, users, userName, setLens, lens } = useApp();
   const navigate = useNavigate();
   const t = team(Number(id));
   const [editing, setEditing] = useState(false);
@@ -136,7 +136,7 @@ export function TeamPage() {
   const { run, busy, error } = useMutation();
   if (!t) return <div className="page"><Empty icon={UsersRound} title="Team not found" /></div>;
 
-  const canManage = me.role === "admin" || me.teams.some((m) => m.team_id === t.id && m.role === "lead");
+  const canManage = can("teams.manage") || me.teams.some((m) => m.team_id === t.id && m.role === "lead");
   const isMember = me.teams.some((m) => m.team_id === t.id);
   const nonMembers = users.filter((u) => !u.disabled && !t.members.some((m) => m.user_id === u.id));
 
@@ -168,7 +168,7 @@ export function TeamPage() {
       {editing && (
         <div className="inline-panel">
           <TeamForm team={t} onDone={() => setEditing(false)} />
-          {me.role === "admin" && (
+          {can("teams.manage") && (
             <div className="danger-zone">
               <ConfirmButton
                 label="Delete team"

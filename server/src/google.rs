@@ -77,7 +77,7 @@ pub async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResu
         let obj = out.as_object_mut().unwrap();
         obj.insert("calendar_id".into(), r["calendar_id"].clone());
         obj.insert("last_sync_at".into(), r["last_sync_at"].clone());
-        if user.is_admin() {
+        if user.can("integrations.manage") {
             for k in ["account_email", "last_error", "connected_at"] {
                 obj.insert(k.into(), r[k].clone());
             }
@@ -97,7 +97,7 @@ pub async fn settings(
     user: CurrentUser,
     Json(input): Json<SettingsInput>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("integrations.manage")?;
     let cal = input.calendar_id.trim().to_string();
     if cal.is_empty() || cal.len() > 300 || cal.chars().any(char::is_whitespace) {
         return Err(AppError::bad("Enter a calendar ID, or \"primary\"."));
@@ -120,7 +120,7 @@ pub async fn settings(
 }
 
 pub async fn connect(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("integrations.manage")?;
     let g = google(&state)?.clone();
     let st = crypto::random_token();
     let hash = crypto::hash_token(&st);
@@ -221,7 +221,7 @@ async fn finish_connect(state: &AppState, q: CallbackQuery) -> AppResult<()> {
             match row {
                 Some((uid, at)) if at >= cutoff => {
                     let u = load_user(conn, uid)?.ok_or(AppError::Forbidden)?;
-                    u.require_admin()?;
+                    u.require("integrations.manage")?;
                     Ok(uid)
                 }
                 _ => Err(AppError::bad(
@@ -288,7 +288,7 @@ pub async fn disconnect(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("integrations.manage")?;
     state
         .db
         .call(move |conn| {
@@ -314,7 +314,9 @@ pub async fn disconnect(
 }
 
 pub async fn sync_now(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
-    user.require_write()?;
+    if !(user.can("integrations.manage") || user.can("entries.create")) {
+        return Err(crate::error::AppError::Forbidden);
+    }
     let summary = run_sync(&state).await?;
     Ok(Json(summary))
 }

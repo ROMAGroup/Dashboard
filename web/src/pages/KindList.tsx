@@ -16,7 +16,7 @@ const LEADS: Partial<Record<Kind, string>> = {
 };
 
 export function KindList({ kind }: { kind: Kind }) {
-  const { withLens, openNew, me, lens } = useApp();
+  const { withLens, openNew, can, lens } = useApp();
   const meta = KINDS[kind];
   const [q, setQ] = useState("");
   const [tag, setTag] = useState("");
@@ -46,7 +46,7 @@ export function KindList({ kind }: { kind: Kind }) {
         title={meta.plural}
         lead={LEADS[kind]}
         actions={
-          me.role !== "viewer" && (
+          can("entries.create") && (
             <Button variant="primary" icon={Plus} onClick={() => openNew(kind, lens ? { team_id: String(lens) } : {})}>
               New {meta.label.toLowerCase()}
             </Button>
@@ -85,7 +85,7 @@ export function KindList({ kind }: { kind: Kind }) {
           icon={meta.icon}
           title={q || tag ? "Nothing matches" : isMeeting && when === "upcoming" ? "No upcoming meetings" : `No ${meta.plural.toLowerCase()} yet`}
           action={
-            !q && !tag && me.role !== "viewer" ? (
+            !q && !tag && can("entries.create") ? (
               <Button size="sm" onClick={() => openNew(kind, lens ? { team_id: String(lens) } : {})}>
                 New {meta.label.toLowerCase()}
               </Button>

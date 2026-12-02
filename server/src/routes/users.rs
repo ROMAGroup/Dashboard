@@ -2,13 +2,13 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::activity::{self, Act};
-use crate::auth::{CurrentUser, Role};
+use crate::auth::{self, CurrentUser};
 use crate::crypto;
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
@@ -33,7 +33,7 @@ pub async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<Vec<UserOut>>> {
-    let admin = user.is_admin();
+    let admin = user.can("people.manage");
     state
         .db
         .call(move |conn| {
@@ -84,8 +84,8 @@ pub async fn update(
     Path(id): Path<i64>,
     Json(input): Json<UpdateUser>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
-    let role = Role::parse(&input.role)?;
+    user.require("people.manage")?;
+    let role = input.role.clone();
     let name = clean_name(&input.name)?;
     let title: String = input.title.trim().chars().take(80).collect();
     state
@@ -97,8 +97,12 @@ pub async fn update(
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let losing_admin =
-                old_role == "admin" && !old_disabled && (role != Role::Admin || input.disabled);
+            // Nobody can hand out, or take away, more power than they have.
+            ensure_can_grant(&tx, &user, &role)?;
+            ensure_can_grant(&tx, &user, &old_role)?;
+            let losing_admin = old_role == auth::ADMIN_ROLE
+                && !old_disabled
+                && (role != auth::ADMIN_ROLE || input.disabled);
             if losing_admin {
                 let admins: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0",
@@ -111,14 +115,14 @@ pub async fn update(
             }
             tx.execute(
                 "UPDATE users SET name = ?1, title = ?2, role = ?3, disabled = ?4 WHERE id = ?5",
-                params![name, title, role.as_str(), input.disabled, id],
+                params![name, title, role, input.disabled, id],
             )?;
             if input.disabled {
                 tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
             }
             let mut changes = vec![];
-            if old_role != role.as_str() {
-                changes.push(format!("role {old_role} → {}", role.as_str()));
+            if old_role != role {
+                changes.push(format!("role {old_role} → {role}"));
             }
             if old_disabled != input.disabled {
                 changes.push(if input.disabled {
@@ -153,8 +157,8 @@ pub async fn create_invite(
     user: CurrentUser,
     Json(input): Json<InviteInput>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
-    let role = Role::parse(&input.role)?;
+    user.require("people.manage")?;
+    let role = input.role.clone();
     let email = match input
         .email
         .as_deref()
@@ -170,6 +174,7 @@ pub async fn create_invite(
     state
         .db
         .call(move |conn| {
+            ensure_can_grant(conn, &user, &role)?;
             if let Some(e) = &email {
                 let taken: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE email = ?1)", [e], |r| r.get(0))?;
                 if taken {
@@ -179,10 +184,10 @@ pub async fn create_invite(
             let expires = ts(chrono::Utc::now() + chrono::Duration::days(INVITE_DAYS));
             conn.execute(
                 "INSERT INTO invites (token_hash, email, role, created_by, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![hash, email, role.as_str(), user.id, now(), expires],
+                params![hash, email, role, user.id, now(), expires],
             )?;
             let label = email.clone().unwrap_or_else(|| "open invite".into());
-            activity::log(conn, Some(user.id), Act::admin("invite.created", &label, format!("Invited as {}", role.as_str())))?;
+            activity::log(conn, Some(user.id), Act::admin("invite.created", &label, format!("Invited as {role}")))?;
             Ok(Json(json!({ "url": format!("{origin}/invite#{token}"), "expires_at": expires })))
         })
         .await
@@ -192,7 +197,7 @@ pub async fn list_invites(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<Vec<Value>>> {
-    user.require_admin()?;
+    user.require("people.manage")?;
     state
         .db
         .call(move |conn| {
@@ -224,7 +229,7 @@ pub async fn revoke_invite(
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("people.manage")?;
     state
         .db
         .call(move |conn| {
@@ -252,7 +257,7 @@ pub async fn reset_link(
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("people.manage")?;
     let token = crypto::random_token();
     let hash = crypto::hash_token(&token);
     let origin = state.config.public_origin.clone();
@@ -261,6 +266,8 @@ pub async fn reset_link(
         .call(move |conn| {
             let (name, role): (String, String) =
                 conn.query_row("SELECT name, role FROM users WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            // Resetting someone's password is a way into their account.
+            ensure_can_grant(conn, &user, &role)?;
             let expires = ts(chrono::Utc::now() + chrono::Duration::hours(RESET_HOURS));
             conn.execute(
                 "INSERT INTO invites (token_hash, role, created_by, created_at, expires_at, reset_user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -270,4 +277,23 @@ pub async fn reset_link(
             Ok(Json(json!({ "url": format!("{origin}/invite#{token}"), "expires_at": expires })))
         })
         .await
+}
+
+/// A role may be given (or taken away) only by someone who holds every
+/// permission it grants. Stops "manage people" from becoming "admin".
+pub fn ensure_can_grant(conn: &Connection, user: &CurrentUser, role: &str) -> AppResult<()> {
+    auth::check_role(conn, role)?;
+    let stored: String = conn.query_row(
+        "SELECT permissions FROM roles WHERE key = ?1",
+        [role],
+        |r| r.get(0),
+    )?;
+    let perms = auth::role_permissions(role, &stored);
+    if perms.iter().all(|p| user.can(p)) {
+        Ok(())
+    } else {
+        Err(AppError::bad(
+            "You can't give or take away a role with permissions you don't have.",
+        ))
+    }
 }

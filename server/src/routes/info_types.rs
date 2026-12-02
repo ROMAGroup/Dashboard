@@ -237,7 +237,7 @@ pub async fn create(
     user: CurrentUser,
     Json(input): Json<InfoTypeInput>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("info_types.manage")?;
     let (name, description, fields) = clean(input)?;
     state
         .db
@@ -261,7 +261,7 @@ pub async fn update(
     Path(id): Path<i64>,
     Json(input): Json<InfoTypeInput>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("info_types.manage")?;
     let (name, description, fields) = clean(input)?;
     state
         .db
@@ -288,7 +288,7 @@ pub async fn remove(
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("info_types.manage")?;
     state
         .db
         .call(move |conn| {

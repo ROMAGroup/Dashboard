@@ -15,7 +15,8 @@ USAGE:
     dashboard-server seed-demo        Fill an EMPTY database with fake sample data
     dashboard-server gen-key          Print a new random DASHBOARD_SECRET_KEY
 
-Configuration is read from environment variables. See .env.example.";
+Configuration is read from environment variables, then from dashboard.env next
+to this program (or the file DASHBOARD_CONFIG names). See .env.example.";
 
 #[tokio::main]
 async fn main() {
@@ -35,7 +36,7 @@ async fn main() {
         println!("{USAGE}");
         return;
     }
-    let config = match Config::from_env() {
+    let config = match Config::load() {
         Ok(c) => c,
         Err(e) => fail(&format!("configuration error: {e}")),
     };

@@ -4,6 +4,7 @@ pub mod admin;
 pub mod calendar;
 pub mod entries;
 pub mod info_types;
+pub mod roles;
 pub mod teams;
 pub mod users;
 
@@ -48,6 +49,8 @@ pub fn api() -> Router<AppState> {
         .route("/users", get(users::list))
         .route("/users/{id}", put(users::update))
         .route("/users/{id}/reset-link", post(users::reset_link))
+        .route("/roles", get(roles::list).post(roles::create))
+        .route("/roles/{key}", put(roles::update).delete(roles::remove))
         .route("/teams", get(teams::list).post(teams::create))
         .route("/teams/{id}", put(teams::update).delete(teams::remove))
         .route("/teams/{id}/members", put(teams::set_member))

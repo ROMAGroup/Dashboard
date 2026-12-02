@@ -43,7 +43,7 @@ pub fn query(
     user: &CurrentUser,
     q: &ActivityQuery,
 ) -> AppResult<Vec<ActivityRow>> {
-    let snapshot = if user.is_admin() {
+    let snapshot = if user.can("entries.view_all") {
         "1=1".to_string()
     } else {
         user.visibility_sql("a")

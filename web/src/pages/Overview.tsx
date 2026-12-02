@@ -22,7 +22,7 @@ const ACTIVE_GOALS = "not_started,on_track,at_risk,off_track";
 
 export function Overview({ teamId }: { teamId?: number }) {
   const app = useApp();
-  const { me, openNew } = app;
+  const { me, can, openNew } = app;
   // A team page passes its own team; otherwise the global lens applies.
   const scope = (p: string) => (teamId ? `${p}${p.includes("?") ? "&" : "?"}team=${teamId}` : app.withLens(p));
   const today = startOfDay(new Date());
@@ -78,7 +78,7 @@ export function Overview({ teamId }: { teamId?: number }) {
                 icon={CalendarCheck}
                 title="Nothing in the next two weeks"
                 action={
-                  me.role !== "viewer" && (
+                  can("entries.create") && (
                     <Button size="sm" onClick={() => openNew("meeting", teamId ? { team_id: String(teamId) } : {})}>
                       Schedule a meeting
                     </Button>
@@ -108,7 +108,7 @@ export function Overview({ teamId }: { teamId?: number }) {
             {goals.loading && !goals.data ? (
               <Skeleton rows={3} />
             ) : (goals.data ?? []).length === 0 ? (
-              <Empty icon={Target} title="No active goals" action={me.role !== "viewer" && <Button size="sm" onClick={() => openNew("goal", teamId ? { team_id: String(teamId) } : {})}>Set a goal</Button>}>
+              <Empty icon={Target} title="No active goals" action={can("entries.create") && <Button size="sm" onClick={() => openNew("goal", teamId ? { team_id: String(teamId) } : {})}>Set a goal</Button>}>
                 Goals with key results show progress here as people tick them off.
               </Empty>
             ) : (

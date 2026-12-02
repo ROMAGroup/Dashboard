@@ -26,12 +26,16 @@ monitor, info) with shared columns (title, body, dates, status, team,
 visibility, tags, pin) and a `data` JSON column whose allowed keys are checked
 per kind on the server. Supporting tables: `readings` (monitor values),
 `comments`, `activity` (append-only history), `teams`, `team_members`,
-`info_types` (admin-defined fields), `invites` (also used for password reset
+`roles`, `info_types` (admin-defined fields), `invites` (also used for password reset
 links), `sessions`, `google_sync`.
 
 ## Access rules
-- Roles: **admin** (people, teams, info types, Google, purge), **member** (add
-  and edit anything they can see), **viewer** (read only).
+- Roles are named sets of permissions (`auth::PERMISSIONS`: add entries, edit
+  any entry, archive, see every team's private entries, delete for good,
+  comment, log readings, manage teams, people and roles, info types, Google,
+  export). Admin (always everything), Member and Viewer are built in; people
+  with "manage people and roles" add more in Settings > Roles. Code checks
+  permissions, never role names. Nobody can grant a permission they lack.
 - Visibility: `studio` (everyone) or `team` (that team's members and admins).
   `auth::visibility_sql` is the single filter used by every read path.
 - Team views ("lenses"): entries assigned to the team, plus entries tagged with

@@ -100,7 +100,7 @@ export function EntryPanel() {
 }
 
 function EntryView({ id, editing, setEditing }: { id: number; editing: boolean; setEditing: (v: boolean) => void }) {
-  const { closePanel, team, me, userName } = useApp();
+  const { closePanel, team, can, userName } = useApp();
   const [params] = useSearchParams();
   const { data, error, loading } = useQuery<EntryDetail>(`/entries/${id}`);
   const { run, busy, error: actionError } = useMutation();
@@ -204,7 +204,7 @@ function EntryView({ id, editing, setEditing }: { id: number; editing: boolean; 
                   {e.pinned ? "Unpin" : "Pin to overview"}
                 </MenuItem>
               )}
-              {me.role !== "viewer" && (e.can_edit || me.role === "admin") && !e.archived_at && (
+              {can("entries.archive") && (e.source === "dashboard" || can("integrations.manage")) && !e.archived_at && (
                 <MenuItem
                   icon={Archive}
                   hint="Hidden from views, kept in history"
@@ -216,7 +216,7 @@ function EntryView({ id, editing, setEditing }: { id: number; editing: boolean; 
                   Archive
                 </MenuItem>
               )}
-              {e.archived_at && me.role !== "viewer" && (
+              {e.archived_at && can("entries.archive") && (
                 <MenuItem
                   icon={ArchiveRestore}
                   onSelect={() => {
@@ -334,7 +334,7 @@ function EntryView({ id, editing, setEditing }: { id: number; editing: boolean; 
       <p className="panel-foot">
         Added by {e.created_by_name ?? "Google Calendar"} {timeAgo(e.created_at)}
         {e.updated_by_name && e.updated_at !== e.created_at && <> · edited by {e.updated_by_name} {timeAgo(e.updated_at)}</>}
-        {e.archived_at && me.role === "admin" && (
+        {e.archived_at && can("entries.delete") && (
           <span className="purge">
             <ConfirmButton
               label="Delete permanently"
@@ -441,7 +441,7 @@ function MonitorBody({ e }: { e: Entry }) {
   const [value, setValue] = useState("");
   const [note, setNote] = useState("");
   const { run, busy, error } = useMutation();
-  const { me } = useApp();
+  const { can } = useApp();
   const unit = e.data.unit ? ` ${e.data.unit}` : "";
   const last = e.readings[e.readings.length - 1];
   const prev = e.readings[e.readings.length - 2];
@@ -472,7 +472,7 @@ function MonitorBody({ e }: { e: Entry }) {
         </p>
         <TrendChart readings={e.readings} target={e.data.target} warnAbove={e.data.warn_above} warnBelow={e.data.warn_below} width={480} height={120} label={`${e.title} over time`} />
       </section>
-      {me.role !== "viewer" && !e.archived_at && (
+      {can("readings.log") && !e.archived_at && (
         <form className="reading-form" onSubmit={submit}>
           <input inputMode="decimal" aria-label="New reading" placeholder={`New reading${unit}`} value={value} onChange={(ev) => setValue(ev.target.value)} />
           <input aria-label="Note (optional)" placeholder="Note (optional)" value={note} onChange={(ev) => setNote(ev.target.value)} />
@@ -569,7 +569,7 @@ function InfoBody({ e }: { e: Entry }) {
 }
 
 function Comments({ entryId, detail }: { entryId: number; detail: EntryDetail }) {
-  const { me } = useApp();
+  const { can } = useApp();
   const [body, setBody] = useState("");
   const { run, busy, error } = useMutation();
   const submit = async (ev: FormEvent) => {
@@ -600,7 +600,7 @@ function Comments({ entryId, detail }: { entryId: number; detail: EntryDetail })
           </div>
         </article>
       ))}
-      {me.role !== "viewer" && (
+      {can("comments.add") && (
         <form onSubmit={submit} className="comment-form">
           <textarea
             rows={2}

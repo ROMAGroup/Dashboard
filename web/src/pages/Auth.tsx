@@ -111,6 +111,7 @@ interface InviteInfo {
   valid: boolean;
   email?: string | null;
   role?: string;
+  role_name?: string;
   reset_for?: { name: string; email: string } | null;
 }
 
@@ -161,7 +162,7 @@ export function Invite() {
       </AuthFrame>
     );
   return (
-    <AuthFrame studio="Dashboard" title="Join the studio dashboard" lead={<>You've been invited as {info.role === "viewer" ? "a viewer (read only)" : `a${info.role === "admin" ? "n" : ""} ${info.role}`}.</>}>
+    <AuthFrame studio="Dashboard" title="Join the studio dashboard" lead={<>You've been invited with the {info.role_name ?? info.role} role.</>}>
       <form onSubmit={submit} className="stack">
         <Field label="Your name">{(id) => <input id={id} required autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />}</Field>
         {info.email ? (

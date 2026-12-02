@@ -9,7 +9,7 @@ import { PageHeader } from "../components/Page";
 import { Button, Empty, Skeleton, StatusBadge, TrendChart, toast } from "../components/ui";
 
 export function Monitors() {
-  const { withLens, openNew, me, lens } = useApp();
+  const { withLens, openNew, can, lens } = useApp();
   const { data, loading } = useQuery<Entry[]>(withLens("/entries?kind=monitor&sort=title"));
   const items = data ?? [];
   return (
@@ -18,7 +18,7 @@ export function Monitors() {
         title="Monitors"
         lead="Numbers the studio watches. Log a reading whenever you check one."
         actions={
-          me.role !== "viewer" && (
+          can("entries.create") && (
             <Button variant="primary" icon={Plus} onClick={() => openNew("monitor", lens ? { team_id: String(lens) } : {})}>
               New monitor
             </Button>
@@ -28,7 +28,7 @@ export function Monitors() {
       {loading && !data ? (
         <Skeleton rows={5} />
       ) : items.length === 0 ? (
-        <Empty icon={CircleGauge} title="Nothing monitored yet" action={me.role !== "viewer" && <Button size="sm" onClick={() => openNew("monitor")}>Add a monitor</Button>}>
+        <Empty icon={CircleGauge} title="Nothing monitored yet" action={can("entries.create") && <Button size="sm" onClick={() => openNew("monitor")}>Add a monitor</Button>}>
           Community size, wishlists, build size, frame time: anything you check more than once.
         </Empty>
       ) : (
@@ -39,12 +39,12 @@ export function Monitors() {
               <th className="num">Latest</th>
               <th className="hide-sm">Trend</th>
               <th className="hide-sm">Status</th>
-              {me.role !== "viewer" && <th>Log a reading</th>}
+              {can("readings.log") && <th>Log a reading</th>}
             </tr>
           </thead>
           <tbody>
             {items.map((m) => (
-              <MonitorRow key={m.id} m={m} canLog={me.role !== "viewer"} />
+              <MonitorRow key={m.id} m={m} canLog={can("readings.log")} />
             ))}
           </tbody>
         </table>

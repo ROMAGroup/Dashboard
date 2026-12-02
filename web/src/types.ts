@@ -1,5 +1,33 @@
 export type Kind = "note" | "info" | "meeting" | "event" | "goal" | "monitor" | "milestone";
-export type Role = "admin" | "member" | "viewer";
+export type Permission =
+  | "entries.create"
+  | "entries.edit"
+  | "entries.archive"
+  | "entries.view_all"
+  | "entries.delete"
+  | "comments.add"
+  | "readings.log"
+  | "teams.manage"
+  | "people.manage"
+  | "info_types.manage"
+  | "integrations.manage"
+  | "data.export";
+
+export interface RoleDef {
+  key: string;
+  name: string;
+  description: string;
+  permissions: Permission[];
+  builtin: boolean;
+  locked: boolean;
+  user_count: number;
+}
+
+export interface PermissionDef {
+  key: Permission;
+  label: string;
+  description: string;
+}
 
 export interface Membership {
   team_id: number;
@@ -11,7 +39,10 @@ export interface Me {
   email: string;
   name: string;
   title: string;
-  role: Role;
+  /** Role key; see RoleDef. */
+  role: string;
+  role_name: string;
+  permissions: Permission[];
   teams: Membership[];
 }
 
@@ -20,7 +51,7 @@ export interface User {
   name: string;
   email: string;
   title: string;
-  role: Role;
+  role: string;
   disabled: boolean;
   last_login_at: string | null;
   created_at: string;

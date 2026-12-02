@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "./api";
-import type { Kind, Me, Meta, Team, User } from "./types";
+import type { Kind, Me, Meta, Permission, Team, User } from "./types";
 
 interface Ctx {
   me: Me;
+  /** True if the signed-in person's role grants this permission. */
+  can: (p: Permission) => boolean;
   meta: Meta;
   users: User[];
   teams: Team[];
@@ -55,6 +57,7 @@ export function AppProvider({ me, meta, children }: { me: Me; meta: Meta; childr
   const value = useMemo<Ctx>(
     () => ({
       me,
+      can: (p) => me.permissions.includes(p),
       meta,
       users,
       teams,

@@ -14,7 +14,7 @@ const WEEKDAYS = Array.from({ length: 7 }, (_, i) =>
 );
 
 export function CalendarPage() {
-  const { withLens, openNew, openEntry, me, lens } = useApp();
+  const { withLens, openNew, openEntry, can, lens } = useApp();
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [selected, setSelected] = useState<Date>(() => startOfDay(new Date()));
   const weeks = useMemo(() => monthGrid(month), [month]);
@@ -39,7 +39,7 @@ export function CalendarPage() {
             <span className="sync-note">
               <RefreshCw size={13} aria-hidden /> Synced with Google Calendar{google.last_sync_at ? `, last ${new Date(google.last_sync_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}
             </span>
-          ) : me.role === "admin" ? (
+          ) : can("integrations.manage") ? (
             <Link to="/settings/integrations">Connect Google Calendar</Link>
           ) : undefined
         }
@@ -117,7 +117,7 @@ export function CalendarPage() {
           ) : (
             <p className="muted">Nothing on this day.</p>
           )}
-          {me.role !== "viewer" && (
+          {can("entries.create") && (
             <div className="cal-day-add">
               <Button size="sm" icon={Plus} onClick={() => openNew("meeting", { date: dayKey(selected), ...(lens ? { team_id: String(lens) } : {}) })}>
                 Meeting

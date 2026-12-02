@@ -12,7 +12,7 @@ use serde_json::json;
 
 use crate::AppState;
 use crate::activity::{self, Act};
-use crate::auth::{self, CurrentUser, Role};
+use crate::auth::{self, CurrentUser};
 use crate::crypto;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
@@ -341,7 +341,10 @@ pub async fn lookup_invite(
                 )?),
                 None => None,
             };
-            Ok(Json(json!({ "valid": true, "email": inv.email, "role": inv.role, "reset_for": reset_for })))
+            let role_name: String = conn
+                .query_row("SELECT name FROM roles WHERE key = ?1", [&inv.role], |r| r.get(0))
+                .unwrap_or_else(|_| inv.role.clone());
+            Ok(Json(json!({ "valid": true, "email": inv.email, "role": inv.role, "role_name": role_name, "reset_for": reset_for })))
         })
         .await
 }
@@ -383,10 +386,10 @@ pub async fn accept_invite(
                     None => normalize_email(&input.email)?,
                 };
                 let name = clean_name(&input.name)?;
-                let role = Role::parse(&inv.role)?;
+                let role = inv.role.clone();
                 tx.execute(
                     "INSERT INTO users (email, name, role, password_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![email, name, role.as_str(), hash, n],
+                    params![email, name, role, hash, n],
                 )
                 .map_err(|e| match AppError::from(e) {
                     AppError::Conflict(_) => AppError::Conflict("An account with that email already exists.".into()),

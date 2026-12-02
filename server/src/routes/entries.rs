@@ -109,7 +109,10 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
 }
 
 pub fn can_edit(user: &CurrentUser, e: &Entry) -> bool {
-    user.can_write() && user.can_view(&e.visibility, e.team_id) && e.source == "dashboard"
+    e.source == "dashboard"
+        && user.can_view(&e.visibility, e.team_id)
+        && (user.can("entries.edit")
+            || (user.can("entries.create") && e.created_by == Some(user.id)))
 }
 
 fn id_list(ids: &[i64]) -> String {
@@ -424,7 +427,7 @@ pub async fn detail(
                         "created_at": r.get::<_, String>(2)?,
                         "user_id": uid,
                         "user_name": r.get::<_, Option<String>>(4)?,
-                        "can_delete": user.is_admin() || uid == Some(user.id),
+                        "can_delete": user.can("entries.delete") || uid == Some(user.id),
                     }))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -764,7 +767,7 @@ pub fn validate(
         let t = input
             .team_id
             .ok_or_else(|| AppError::bad("Pick which team can see this."))?;
-        if !user.is_admin() && !user.in_team(t) {
+        if !user.can("entries.view_all") && !user.in_team(t) {
             return Err(AppError::bad(
                 "You can only make entries private to teams you're in.",
             ));
@@ -908,7 +911,7 @@ pub async fn create(
     user: CurrentUser,
     Json(input): Json<EntryInput>,
 ) -> AppResult<Json<Entry>> {
-    user.require_write()?;
+    user.require("entries.create")?;
     state
         .db
         .call(move |conn| {
@@ -948,7 +951,6 @@ pub async fn update(
     Path(id): Path<i64>,
     Json(input): Json<EntryInput>,
 ) -> AppResult<Json<Entry>> {
-    user.require_write()?;
     state
         .db
         .call(move |conn| {
@@ -1000,10 +1002,10 @@ fn set_archived(
     archive: bool,
 ) -> AppResult<Entry> {
     let old = load_entry(conn, user, id)?;
-    if !user.can_write() || !user.can_view(&old.visibility, old.team_id) {
+    if !user.can("entries.archive") || !user.can_view(&old.visibility, old.team_id) {
         return Err(AppError::Forbidden);
     }
-    if old.source != "dashboard" && !user.is_admin() {
+    if old.source != "dashboard" && !user.can("integrations.manage") {
         return Err(AppError::Forbidden);
     }
     let tx = conn.transaction()?;
@@ -1063,7 +1065,7 @@ pub async fn purge(
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("entries.delete")?;
     state
         .db
         .call(move |conn| {
@@ -1115,7 +1117,7 @@ pub async fn add_reading(
     Path(id): Path<i64>,
     Json(input): Json<ReadingInput>,
 ) -> AppResult<Json<Entry>> {
-    user.require_write()?;
+    user.require("readings.log")?;
     if !input.value.is_finite() {
         return Err(AppError::bad("Enter a number."));
     }
@@ -1166,7 +1168,6 @@ pub async fn delete_reading(
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    user.require_write()?;
     state
         .db
         .call(move |conn| {
@@ -1176,7 +1177,7 @@ pub async fn delete_reading(
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             load_entry(conn, &user, entry_id)?;
-            if !(user.is_admin() || by == Some(user.id)) {
+            if !(user.can("entries.delete") || by == Some(user.id)) {
                 return Err(AppError::Forbidden);
             }
             conn.execute("DELETE FROM readings WHERE id = ?1", [id])?;
@@ -1196,7 +1197,7 @@ pub async fn add_comment(
     Path(id): Path<i64>,
     Json(input): Json<CommentInput>,
 ) -> AppResult<Json<Value>> {
-    user.require_write()?;
+    user.require("comments.add")?;
     let body = input.body.trim().to_string();
     if body.is_empty() || body.len() > 10_000 {
         return Err(AppError::bad("Write a comment up to 10,000 characters."));
@@ -1241,7 +1242,7 @@ pub async fn delete_comment(
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             load_entry(conn, &user, entry_id)?;
-            if !(user.is_admin() || by == Some(user.id)) {
+            if !(user.can("entries.delete") || by == Some(user.id)) {
                 return Err(AppError::Forbidden);
             }
             conn.execute("DELETE FROM comments WHERE id = ?1", [id])?;

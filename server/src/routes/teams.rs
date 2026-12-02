@@ -133,7 +133,7 @@ pub async fn create(
     user: CurrentUser,
     Json(input): Json<TeamInput>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("teams.manage")?;
     let t = clean(input)?;
     state
         .db
@@ -164,7 +164,7 @@ pub async fn update(
     Path(id): Path<i64>,
     Json(input): Json<TeamInput>,
 ) -> AppResult<Json<Value>> {
-    if !(user.is_admin() || user.leads(id)) {
+    if !(user.can("teams.manage") || user.leads(id)) {
         return Err(AppError::Forbidden);
     }
     let t = clean(input)?;
@@ -199,7 +199,7 @@ pub async fn remove(
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    user.require_admin()?;
+    user.require("teams.manage")?;
     state
         .db
         .call(move |conn| {
@@ -234,7 +234,7 @@ pub async fn set_member(
     Path(id): Path<i64>,
     Json(input): Json<MemberInput>,
 ) -> AppResult<Json<Value>> {
-    if !(user.is_admin() || user.leads(id)) {
+    if !(user.can("teams.manage") || user.leads(id)) {
         return Err(AppError::Forbidden);
     }
     if !["lead", "member"].contains(&input.role.as_str()) {
@@ -285,7 +285,7 @@ pub async fn remove_member(
     user: CurrentUser,
     Path((id, user_id)): Path<(i64, i64)>,
 ) -> AppResult<Json<Value>> {
-    if !(user.is_admin() || user.leads(id) || user.id == user_id) {
+    if !(user.can("teams.manage") || user.leads(id) || user.id == user_id) {
         return Err(AppError::Forbidden);
     }
     state

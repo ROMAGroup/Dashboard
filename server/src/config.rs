@@ -5,6 +5,28 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+/// Parses `KEY=value` lines. Blank lines and `#` comments are skipped;
+/// matching single or double quotes around a value are removed.
+pub fn parse_env_file(text: &str) -> std::collections::HashMap<String, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.strip_prefix("export ").unwrap_or(l).split_once('='))
+        .map(|(k, v)| {
+            let v = v.trim();
+            let v = if v.len() >= 2
+                && ((v.starts_with('"') && v.ends_with('"'))
+                    || (v.starts_with('\'') && v.ends_with('\'')))
+            {
+                &v[1..v.len() - 1]
+            } else {
+                v
+            };
+            (k.trim().to_string(), v.to_string())
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Address the HTTP server binds to.
@@ -48,6 +70,46 @@ pub struct GoogleConfig {
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Configuration for the installed app: environment variables first, then
+    /// `dashboard.env` next to the program (or the file `DASHBOARD_CONFIG`
+    /// names), then defaults for the install folder layout
+    /// (`web/` and `data/` beside the program).
+    pub fn load() -> Result<Self, String> {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(PathBuf::from));
+        let file = std::env::var("DASHBOARD_CONFIG")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| exe_dir.as_ref().map(|d| d.join("dashboard.env")))
+            .filter(|p| p.is_file());
+        let from_file = match &file {
+            Some(p) => {
+                let text = std::fs::read_to_string(p)
+                    .map_err(|e| format!("reading {}: {e}", p.display()))?;
+                parse_env_file(&text)
+            }
+            None => Default::default(),
+        };
+        let mut defaults = std::collections::HashMap::new();
+        if let Some(dir) = exe_dir.filter(|d| d.join("web").join("index.html").is_file()) {
+            let data = dir.join("data");
+            std::fs::create_dir_all(&data)
+                .map_err(|e| format!("creating {}: {e}", data.display()))?;
+            defaults.insert("DASHBOARD_WEB_DIR", dir.join("web").display().to_string());
+            defaults.insert(
+                "DASHBOARD_DATABASE",
+                data.join("dashboard.sqlite3").display().to_string(),
+            );
+        }
+        Self::from_lookup(|k| {
+            std::env::var(k)
+                .ok()
+                .or_else(|| from_file.get(k).cloned())
+                .or_else(|| defaults.get(k).cloned())
+        })
     }
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
@@ -181,6 +243,17 @@ fn parse_key(v: &str) -> Result<[u8; 32], String> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn env_file_parsing() {
+        let m = parse_env_file(
+            "# comment\n\nDASHBOARD_BIND=0.0.0.0:8080\nexport A = \"quoted value\"\nB='x=y'\nnot a pair\n",
+        );
+        assert_eq!(m["DASHBOARD_BIND"], "0.0.0.0:8080");
+        assert_eq!(m["A"], "quoted value");
+        assert_eq!(m["B"], "x=y");
+        assert_eq!(m.len(), 3);
+    }
 
     fn cfg(pairs: &[(&str, &str)]) -> Result<Config, String> {
         let m: HashMap<String, String> = pairs

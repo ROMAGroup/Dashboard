@@ -145,7 +145,7 @@ export function EntryForm({
   onSaved: (e: Entry) => void;
   onCancel: () => void;
 }) {
-  const { me, teams, lens } = useApp();
+  const { me, can, teams, lens } = useApp();
   const [d, setD] = useState<Draft>(() => initialDraft(kind, entry, preset, lens));
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setD((x) => ({ ...x, [k]: v }));
   const { run, busy, error } = useMutation();
@@ -153,7 +153,7 @@ export function EntryForm({
   const goals = useQuery<Entry[]>(kind === "goal" ? "/entries?kind=goal&sort=title" : null).data ?? [];
   const infoType = infoTypes.find((t) => t.id === d.infoTypeId);
   const writableTeams = useMemo(
-    () => teams.filter((t) => me.role === "admin" || me.teams.some((m) => m.team_id === t.id)),
+    () => teams.filter((t) => can("entries.view_all") || me.teams.some((m) => m.team_id === t.id)),
     [teams, me],
   );
 

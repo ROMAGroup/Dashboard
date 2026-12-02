@@ -1,13 +1,11 @@
 # Third-party notices
 
-## Vendored agent skills (documentation only, not shipped in the app)
+## Vendored agent skill (documentation only, not shipped in the app)
 | Path | Upstream | License |
 |---|---|---|
 | `.claude/skills/impeccable/` | https://github.com/pbakaus/impeccable (Paul Bakaus) | Apache-2.0, see its `LICENSE` and `UPSTREAM-NOTICE.md` |
-| `.claude/skills/design-taste-frontend/` | https://github.com/leonxlnx/taste-skill (Leonxlnx) | MIT, see its `LICENSE` |
 
-Both are copied in part and lightly modified; each folder's `VENDORED.md` says
-exactly what.
+It is copied in part; its `VENDORED.md` says exactly what.
 
 ## Shipped dependencies
 The server's crates are listed in `server/Cargo.lock` and the web app's npm
