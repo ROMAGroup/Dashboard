@@ -135,6 +135,17 @@ anything that runs code. Never add its `scripts/`, hooks or `settings.json`.
 Don't add other design skills without asking Pranav; taste-skill was tried and
 removed because it targets marketing sites, not app UI.
 
+## Merging pull requests
+Always **Squash and merge**: never a merge commit or a rebase merge, so `main`
+stays one commit per PR and nothing committed by mistake on a branch reaches
+its history. Before merging:
+1. Review the branch's full diff and what has landed on `main` since it
+   branched.
+2. Resolve conflicts or problems first (merge `main` into the branch, fix,
+   re-run the checks); CI must be green on the final head.
+3. Squash and merge, then delete the branch.
+Merge only when a person asks for it.
+
 ## Before you open a PR
 - Both build-and-test blocks above pass; paste their last lines in the PR.
 - The usage guide covers your change (see "Usage guide").
