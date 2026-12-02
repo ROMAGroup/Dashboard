@@ -1,0 +1,100 @@
+name: Report to ROMA Dashboard
+description: >-
+  Send this job's test, coverage, benchmark and security summary to the ROMA
+  Dashboard's software health. Authenticates with GitHub OIDC, so there is no
+  secret to store: give the job `permissions: id-token: write`.
+inputs:
+  server:
+    description: Dashboard address, e.g. https://dashboard.example.com
+    required: true
+  project:
+    description: The project's short name in the Dashboard.
+    required: true
+  outcome:
+    description: >-
+      The job's result so far. Pass `${{ job.status }}`. Required so a build
+      that broke before any test ran can't be reported as passing.
+    required: true
+  check:
+    description: Check name. Defaults to the job id; set it per matrix leg.
+    required: false
+    default: ${{ github.job }}
+  junit:
+    description: JUnit XML files or globs, one per line. Prefix with GROUP= to group suites (e2e=reports/e2e/*.xml).
+    required: false
+    default: ""
+  coverage:
+    description: lcov, Cobertura XML or JSON coverage summary.
+    required: false
+    default: ""
+  bench:
+    description: Benchmark JSON files, one per line.
+    required: false
+    default: ""
+  sarif:
+    description: SARIF security scan results, one per line (only counts are sent).
+    required: false
+    default: ""
+  diagnostics:
+    description: Compiler or linter output files, one per line (only counts and a few redacted lines are sent).
+    required: false
+    default: ""
+  duration-ms:
+    description: How long the job took, in milliseconds.
+    required: false
+    default: ""
+  dry-run:
+    description: Print the report instead of sending it.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Cache key for the uploader
+      id: key
+      shell: bash
+      run: |
+        src="$GITHUB_ACTION_PATH/../crates"
+        hash=$(cat "$src"/*/Cargo.toml "$src"/*/Cargo.lock "$src"/*/src/*.rs | sha256sum | cut -c1-16)
+        echo "key=dashboard-report-$RUNNER_OS-$RUNNER_ARCH-$hash" >> "$GITHUB_OUTPUT"
+    - name: Restore the uploader
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/dashboard-report
+        key: ${{ steps.key.outputs.key }}
+    - name: Build the uploader
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        if ! command -v cargo >/dev/null; then
+          echo "::error::dashboard-report is built from source and needs Rust (cargo). GitHub-hosted runners have it; on a self-hosted runner install Rust or use a release binary."
+          exit 1
+        fi
+        cargo install --locked --quiet --path "$GITHUB_ACTION_PATH/../crates/dashboard-report" --root "$RUNNER_TEMP/dashboard-report"
+    - name: Send the report
+      shell: bash
+      # Inputs go through the environment, never into the script text.
+      env:
+        IN_SERVER: ${{ inputs.server }}
+        IN_PROJECT: ${{ inputs.project }}
+        IN_OUTCOME: ${{ inputs.outcome }}
+        IN_CHECK: ${{ inputs.check }}
+        IN_JUNIT: ${{ inputs.junit }}
+        IN_COVERAGE: ${{ inputs.coverage }}
+        IN_BENCH: ${{ inputs.bench }}
+        IN_SARIF: ${{ inputs.sarif }}
+        IN_DIAGNOSTICS: ${{ inputs.diagnostics }}
+        IN_DURATION: ${{ inputs.duration-ms }}
+        IN_DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        args=(--server "$IN_SERVER" --project "$IN_PROJECT" --outcome "$IN_OUTCOME" --check "$IN_CHECK")
+        add() { local flag=$1; while IFS= read -r line; do line="${line#"${line%%[![:space:]]*}"}"; [ -n "$line" ] && args+=("$flag" "$line"); done <<< "$2"; }
+        add --junit "$IN_JUNIT"
+        add --bench "$IN_BENCH"
+        add --sarif "$IN_SARIF"
+        add --diagnostics "$IN_DIAGNOSTICS"
+        [ -n "$IN_COVERAGE" ] && args+=(--coverage "$IN_COVERAGE")
+        [ -n "$IN_DURATION" ] && args+=(--duration-ms "$IN_DURATION")
+        [ "$IN_DRY_RUN" = "true" ] && args+=(--dry-run)
+        "$RUNNER_TEMP/dashboard-report/bin/dashboard-report" "${args[@]}"

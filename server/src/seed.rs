@@ -517,5 +517,6 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
         params![g2, n],
     )?;
     tx.commit()?;
+    crate::health::seed::seed(conn, slice)?;
     Ok(out)
 }

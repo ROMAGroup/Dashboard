@@ -287,8 +287,13 @@ pub fn idem_key(r: &Report) -> String {
     )
 }
 
+/// Identity of a report's content. When it was generated and by which
+/// uploader version don't count, so re-sending the same results is a no-op.
 pub fn report_hash(r: &Report) -> String {
-    let json = serde_json::to_string(r).unwrap_or_default();
+    let mut r = r.clone();
+    r.generated_at = None;
+    r.tool = None;
+    let json = serde_json::to_string(&r).unwrap_or_default();
     hex::encode(Sha256::digest(json.as_bytes()))
 }
 
@@ -682,7 +687,7 @@ fn metric_events(commits: &[CommitData], policy: &Policy, report: &Report, event
                 .filter(|r| r.check == check && r.conclusion != "cancelled")
                 .max_by_key(|r| (r.attempt, r.received_at))
         })
-        .take(5)
+        .take(6)
         .collect();
     let Some(last) = prev.first() else { return };
 
@@ -702,28 +707,27 @@ fn metric_events(commits: &[CommitData], policy: &Policy, report: &Report, event
         );
     }
 
-    let mut durations: Vec<f64> = prev
+    let durations: Vec<f64> = prev
         .iter()
         .filter_map(|r| r.duration_ms.map(|d| d as f64))
         .collect();
     if let Some(d) = report.duration_ms
         && durations.len() >= 3
+        && let Some(median) = level_shift(&durations, d as f64, |base, v| {
+            (v - base).abs() >= 30_000.0 && (v - base).abs() / base >= 0.25
+        })
     {
-        durations.sort_by(|a, b| a.total_cmp(b));
-        let median = durations[durations.len() / 2];
         let d = d as f64;
-        if median > 0.0 && (d - median).abs() >= 30_000.0 && (d - median).abs() / median >= 0.25 {
-            events.push(
-                "duration_change",
-                format!(
-                    "{check} got {} ({} → {})",
-                    if d > median { "slower" } else { "faster" },
-                    fmt_duration(median),
-                    fmt_duration(d)
-                ),
-                json!({ "check": check, "from_ms": median.round() as i64, "to_ms": d as i64 }),
-            );
-        }
+        events.push(
+            "duration_change",
+            format!(
+                "{check} got {} ({} → {})",
+                if d > median { "slower" } else { "faster" },
+                fmt_duration(median),
+                fmt_duration(d)
+            ),
+            json!({ "check": check, "from_ms": median.round() as i64, "to_ms": d as i64 }),
+        );
     }
 
     let threshold = policy
@@ -732,7 +736,7 @@ fn metric_events(commits: &[CommitData], policy: &Policy, report: &Report, event
         .unwrap_or(10.0)
         .max(5.0);
     for b in &report.benchmarks {
-        let mut base: Vec<f64> = prev
+        let base: Vec<f64> = prev
             .iter()
             .filter_map(|r| {
                 r.benchmarks
@@ -741,32 +745,27 @@ fn metric_events(commits: &[CommitData], policy: &Policy, report: &Report, event
                     .map(|x| x.value)
             })
             .collect();
-        if base.is_empty() {
+        let Some(median) = level_shift(&base, b.value, |base, v| {
+            ((v - base) / base * 100.0).abs() >= threshold
+        }) else {
             continue;
-        }
-        base.sort_by(|a, b| a.total_cmp(b));
-        let median = base[base.len() / 2];
-        if median <= 0.0 {
-            continue;
-        }
+        };
         let change = (b.value - median) / median * 100.0;
         let better = if b.lower_is_better {
             change < 0.0
         } else {
             change > 0.0
         };
-        if change.abs() >= threshold {
-            events.push(
-                "performance_change",
-                format!(
-                    "{} {} {:.0}%",
-                    b.name,
-                    if better { "improved" } else { "regressed" },
-                    change.abs()
-                ),
-                json!({ "check": check, "benchmark": b.name, "from": median, "to": b.value, "unit": b.unit, "better": better }),
-            );
-        }
+        events.push(
+            "performance_change",
+            format!(
+                "{} {} {:.0}%",
+                b.name,
+                if better { "improved" } else { "regressed" },
+                change.abs()
+            ),
+            json!({ "check": check, "benchmark": b.name, "from": median, "to": b.value, "unit": b.unit, "better": better }),
+        );
     }
 
     let sev = |crit: u32, high: u32| crit as u64 * 1000 + high as u64;
@@ -783,6 +782,34 @@ fn metric_events(commits: &[CommitData], policy: &Policy, report: &Report, event
             );
         }
     }
+}
+
+fn median(v: &[f64]) -> Option<f64> {
+    let mut v: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    Some(v[v.len() / 2])
+}
+
+/// Whether `current` moved significantly from the median of the previous
+/// values (newest first, up to five), and the previous value had not already
+/// moved the same way. Returns the baseline median. The second condition keeps
+/// one change from being announced again on each following commit.
+fn level_shift(prev: &[f64], current: f64, significant: impl Fn(f64, f64) -> bool) -> Option<f64> {
+    let base = median(&prev[..prev.len().min(5)]).filter(|m| *m > 0.0)?;
+    if !significant(base, current) {
+        return None;
+    }
+    if prev.len() >= 2
+        && let Some(before) = median(&prev[1..prev.len().min(6)]).filter(|m| *m > 0.0)
+        && significant(before, prev[0])
+        && (prev[0] > before) == (current > base)
+    {
+        return None;
+    }
+    Some(base)
 }
 
 fn fmt_duration(ms: f64) -> String {

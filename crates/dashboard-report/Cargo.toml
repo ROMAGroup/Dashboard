@@ -1,0 +1,14 @@
+[package]
+name = "dashboard-report"
+version = "0.1.0"
+edition = "2024"
+description = "Sends a CI job's test, coverage, benchmark and security summary to the ROMA Dashboard"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+health-report = { path = "../health-report" }
+glob = "0.3"
+quick-xml = "0.37"
+serde_json = "1"
+ureq = { version = "2", features = ["json", "native-certs"] }

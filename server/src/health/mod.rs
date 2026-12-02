@@ -12,4 +12,5 @@ pub mod engine;
 pub mod oidc;
 pub mod policy;
 pub mod routes;
+pub mod seed;
 pub mod store;

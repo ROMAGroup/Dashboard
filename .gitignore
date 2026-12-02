@@ -1,5 +1,6 @@
 # Build output
 /server/target/
+/crates/*/target/
 /web/node_modules/
 /web/dist/
 
