@@ -13,6 +13,7 @@ use crate::activity::{self, Act};
 use crate::auth::CurrentUser;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
+use crate::model::{TeamKind, TeamRole};
 use crate::routes::entries::clean_tags;
 
 const COLORS: &[&str] = &["ember", "moss", "tide", "iris", "sand", "rose", "slate"];
@@ -20,14 +21,14 @@ const COLORS: &[&str] = &["ember", "moss", "tide", "iris", "sand", "rose", "slat
 #[derive(Serialize)]
 pub struct Member {
     user_id: i64,
-    role: String,
+    role: TeamRole,
 }
 
 #[derive(Serialize)]
 pub struct TeamOut {
     id: i64,
     name: String,
-    kind: String,
+    kind: TeamKind,
     description: String,
     color: String,
     followed_tags: Vec<String>,
@@ -98,7 +99,7 @@ pub struct TeamInput {
 
 struct CleanTeam {
     name: String,
-    kind: String,
+    kind: TeamKind,
     description: String,
     color: String,
     tags_json: String,
@@ -109,9 +110,8 @@ fn clean(input: TeamInput) -> AppResult<CleanTeam> {
     if name.is_empty() || name.chars().count() > 60 {
         return Err(AppError::bad("Give it a name up to 60 characters."));
     }
-    if !["team", "role", "project"].contains(&input.kind.as_str()) {
-        return Err(AppError::bad("Kind must be team, role or project."));
-    }
+    let kind = TeamKind::parse(&input.kind)
+        .ok_or_else(|| AppError::bad("Kind must be team, role or project."))?;
     let color = if COLORS.contains(&input.color.as_str()) {
         input.color
     } else {
@@ -121,7 +121,7 @@ fn clean(input: TeamInput) -> AppResult<CleanTeam> {
     let tags = clean_tags(&input.followed_tags)?;
     Ok(CleanTeam {
         name,
-        kind: input.kind,
+        kind,
         description,
         color,
         tags_json: serde_json::to_string(&tags)?,
@@ -237,9 +237,8 @@ pub async fn set_member(
     if !(user.can("teams.manage") || user.leads(id)) {
         return Err(AppError::Forbidden);
     }
-    if !["lead", "member"].contains(&input.role.as_str()) {
-        return Err(AppError::bad("Team role must be lead or member."));
-    }
+    let role = TeamRole::parse(&input.role)
+        .ok_or_else(|| AppError::bad("Team role must be lead or member."))?;
     state
         .db
         .call(move |conn| {
@@ -253,7 +252,7 @@ pub async fn set_member(
             conn.execute(
                 "INSERT INTO team_members (team_id, user_id, role) VALUES (?1, ?2, ?3)
                  ON CONFLICT(team_id, user_id) DO UPDATE SET role = excluded.role",
-                params![id, input.user_id, input.role],
+                params![id, input.user_id, role],
             )?;
             activity::log(
                 conn,
@@ -267,10 +266,9 @@ pub async fn set_member(
                     team_id: Some(id),
                     detail: format!(
                         "{who} is now {}",
-                        if input.role == "lead" {
-                            "a lead"
-                        } else {
-                            "a member"
+                        match role {
+                            TeamRole::Lead => "a lead",
+                            TeamRole::Member => "a member",
                         }
                     ),
                 },

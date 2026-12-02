@@ -24,6 +24,7 @@ use crate::config::GoogleConfig;
 use crate::crypto;
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
+use crate::model::Visibility;
 
 const SCOPES: &str = "openid email https://www.googleapis.com/auth/calendar.events";
 const STATE_MINUTES: i64 = 10;
@@ -363,7 +364,7 @@ struct PushRow {
     date_end: Option<String>,
     all_day: bool,
     status: String,
-    visibility: String,
+    visibility: Visibility,
     archived: bool,
     google_event_id: Option<String>,
     location: String,
@@ -549,7 +550,8 @@ async fn sync_inner(
     // Push.
     let rows = state.db.call(|conn| load_push_rows(conn)).await?;
     for row in rows {
-        let should_exist = row.visibility == "studio" && !row.archived && row.status != "cancelled";
+        let should_exist =
+            row.visibility == Visibility::Studio && !row.archived && row.status != "cancelled";
         let synced_id: Option<String> = if !should_exist {
             if let Some(gid) = &row.google_event_id {
                 let res = state
