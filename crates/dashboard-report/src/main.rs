@@ -438,7 +438,9 @@ fn agent(server: &str) -> ureq::Agent {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let no_proxy = env("NO_PROXY").or_else(|| env("no_proxy")).unwrap_or_default();
+    let no_proxy = env("NO_PROXY")
+        .or_else(|| env("no_proxy"))
+        .unwrap_or_default();
     let bypass = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
         || no_proxy.split(',').map(str::trim).any(|n| {
             let n = n.trim_start_matches('.').to_ascii_lowercase();

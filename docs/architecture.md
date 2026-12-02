@@ -4,6 +4,8 @@
 browser ──HTTPS──> reverse proxy ──> dashboard-server (axum)
                                       ├─ /api/*        JSON API (cookie session + CSRF header)
                                       ├─ /feed/*.ics   per-user calendar feed
+                                      ├─ /v1/*         software health API + CI ingest
+                                      ├─ /{kind}/*.svg health badges
                                       ├─ /*            web/dist (React app)
                                       ├─ SQLite (one file, WAL, FTS5 search)
                                       └─ background Google Calendar sync
@@ -29,6 +31,19 @@ per kind on the server. Supporting tables: `readings` (monitor values),
 `roles`, `info_types` (admin-defined fields), `invites` (also used for password reset
 links), `sessions`, `google_sync`.
 
+## Software health
+A module inside the same server (`server/src/health/`), not a separate service:
+`policy` (per-project rules), `engine` (pure: commits in, status out; knows
+nothing about HTTP or SVG), `badge` (deterministic SVG from a status),
+`oidc` (GitHub token verification), `store` (SQL), `routes`. The report format
+lives in `crates/health-report`, shared with the `crates/dashboard-report`
+uploader that `report-action/` builds. Tables: `projects`, `project_tokens`,
+`commits`, `runs` (immutable; one per provider run, attempt and check),
+`run_suites`, `run_benchmarks`, `flaky_tests`, `health_events`,
+`branch_state`, `oidc_replay`. Status is recomputed from stored runs on each
+report, so changing a policy re-judges history. No Redis or Postgres: SQLite
+handles a studio's CI volume comfortably. Details: docs/software-health.md.
+
 ## Access rules
 - Roles are named sets of permissions (`auth::PERMISSIONS`: add entries, edit
   any entry, archive, see every team's private entries, delete for good,
@@ -37,6 +52,7 @@ links), `sessions`, `google_sync`.
   with "manage people and roles" add more in Settings > Roles. Code checks
   permissions, never role names. Nobody can grant a permission they lack.
 - Visibility: `studio` (everyone) or `team` (that team's members and admins).
+  Health projects can also be `public` (readable without signing in).
   `auth::visibility_sql` is the single filter used by every read path.
 - Team views ("lenses"): entries assigned to the team, plus entries tagged with
   any tag the team follows. A lens filters; it never grants access.

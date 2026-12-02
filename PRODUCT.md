@@ -16,6 +16,9 @@ One place where the studio's information lives and adds up:
 - **Never lose the past**: every change is in the history; archived things are
   kept; the timeline runs both ways.
 - **Live alongside Google Calendar**, not replace it.
+- **Know if the software is healthy**: CI from every ROMA repository reports
+  to one place that says what's failing, since which commit, whether results
+  are current and whether things got slower (docs/software-health.md).
 
 ## Mode
 An everyday work tool (impeccable's **Operate** mode). Success is speed,
@@ -36,4 +39,6 @@ click, and never wonder whether something saved.
 
 ## Not goals (for now)
 Task tracking with assignees and sprints, chat, file storage, public pages.
+The one public surface is software health for projects explicitly marked
+public: their status, API and badges, nothing else.
 Ask before adding scope; see About's priorities.

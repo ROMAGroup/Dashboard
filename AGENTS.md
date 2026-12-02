@@ -16,9 +16,15 @@ This file is the single source of truth for agent instructions here.
 
 ## Build and test
 ```sh
+# Each block runs from the repo root.
 # server (Rust, stable)
 cd server
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+
+# shared crates: report format and the dashboard-report uploader
+for c in crates/health-report crates/dashboard-report; do
+  (cd $c && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+done
 
 # web (Node 20+)
 cd web
@@ -43,10 +49,13 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 |------|-----------------|
 | `server/src/` | axum server: auth, roles, entries, teams, history, ICS feed, Google sync. |
 | `server/migrations/` | SQL migrations, applied in order on start. Never edit a shipped one; add a new file. |
+| `server/src/health/` | Software health: policy, pure engine, badges, OIDC, store, `/v1` routes. See `docs/software-health.md`. |
+| `crates/` | `health-report` (report format, validation, sanitizing) and `dashboard-report` (CI uploader CLI). |
+| `report-action/` | The GitHub Action that builds and runs `dashboard-report`. |
 | `server/tests/` | API integration tests, including a fake Google server. |
 | `web/src/` | React + TypeScript app. `pages/` per screen, `components/` shared, `styles/` tokens then base then app. |
 | `PRODUCT.md`, `DESIGN.md` | Who the app is for and how it looks. Read before any UI change. |
-| `docs/` | Architecture, deployment, Google Calendar setup. |
+| `docs/` | Architecture, deployment, Google Calendar setup, software health. |
 | `.claude/skills/impeccable/` | Vendored UI skill. See "UI work" below. |
 
 ## Repo-specific rules
@@ -62,6 +71,10 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
   role key. New abilities get a new key in `auth::PERMISSIONS` (and the
   `Permission` type in `web/src/types.ts`), and nobody may grant a permission
   they don't hold.
+- **Health reports stay summaries.** Never store full logs or environment
+  variables; new report fields go through `health-report`'s `sanitize` and
+  `validate`, with limits. The engine stays pure (no SQL, HTTP or SVG). Health
+  project reads go through `Viewer` + `can_view`; private projects 404.
 - **History is append-only.** Write through `activity::log`; never update or
   delete activity rows except the purge redaction that already exists.
 - **The CSP stays strict** (`script-src 'self'`, no inline scripts or styles in

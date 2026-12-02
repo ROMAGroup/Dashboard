@@ -23,6 +23,10 @@ configuration live on the studio's server, not here.
   licences, contacts, reference games...).
 - **Teams, roles and projects**: members and leads, followed tags, team-only
   entries, and a "view as" lens on every page.
+- **Software health**: CI from every repository (GitHub Action with OIDC, or a
+  CLI for other CI) judged against per-project policies: what's failing, since
+  which commit, flaky tests, slowdowns, 30-day history, SVG badges and a JSON
+  API for agents.
 - **History**: every change, by whom and when, per entry and studio-wide.
 - Comments, tags, pinning, archive and restore, full-text search, a command
   palette (Ctrl/Cmd K), keyboard shortcuts, light and dark themes, phone layout.
@@ -48,6 +52,7 @@ Open http://localhost:8080.
 - [docs/install.md](docs/install.md): installing it on a studio computer
 - [docs/deploy.md](docs/deploy.md): the alternative, a Linux server
 - [docs/google-calendar.md](docs/google-calendar.md): Google Calendar setup
+- [docs/software-health.md](docs/software-health.md): CI reporting, policies, badges, API
 - [docs/architecture.md](docs/architecture.md): how it works and why
 - [SECURITY.md](SECURITY.md): what protects it
 - [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md): product and design rules
