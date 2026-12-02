@@ -43,10 +43,18 @@ pub fn query(
     user: &CurrentUser,
     q: &ActivityQuery,
 ) -> AppResult<Vec<ActivityRow>> {
-    let snapshot = if user.can("entries.view_all") {
-        "1=1".to_string()
+    // Rows the user may see as they were when written. `admin` rows (account,
+    // invite, settings and project changes) are for people who manage people
+    // only: seeing every team's entries does not include them.
+    let records = if user.can("entries.view_all") {
+        "a.visibility != 'admin'".to_string()
     } else {
         user.visibility_sql("a")
+    };
+    let snapshot = if user.can("people.manage") {
+        format!("({records} OR a.visibility = 'admin')")
+    } else {
+        records
     };
     let mut sql = format!(
         "SELECT a.id, a.at, a.actor_id, u.name, a.action, a.entry_id, a.entry_kind, a.entry_title, a.team_id, a.detail
