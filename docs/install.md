@@ -1,0 +1,78 @@
+# Installing the Dashboard on a computer
+
+The Dashboard runs on one ordinary computer (Windows, macOS or Linux) that
+stays on and online. Everyone else uses it in their browser from anywhere.
+That computer holds all the data, so pick one that is on most of the time.
+
+## 1. Get the app
+Download the zip for your system from the repo's **Releases** page
+(`roma-dashboard-windows-x64.zip`, `-macos-arm64`, or `-linux-x64`) and unzip
+it into a folder that will stay put, for example `Documents/ROMA Dashboard`.
+The folder holds:
+```
+dashboard-server(.exe)   the program
+web/                     the app people see in their browser
+dashboard.env.example    settings template
+data/                    created on first start: the database. Back this up.
+```
+No release yet? Build one from source (needs Rust and Node 20+):
+`cd web && npm ci && npm run build`, `cd ../server && cargo build --release`,
+then put `server/target/release/dashboard-server` and `web/dist` (renamed to
+`web`) in one folder.
+
+On macOS, the first time: `xattr -dr com.apple.quarantine "<folder>"`, because
+the program isn't signed by Apple.
+
+## 2. Settings
+Copy `dashboard.env.example` to `dashboard.env` in the same folder and edit it.
+You need at least:
+```
+DASHBOARD_PUBLIC_ORIGIN=https://<the address from step 3>
+DASHBOARD_TRUST_PROXY=true
+DASHBOARD_SECRET_KEY=<output of: dashboard-server gen-key>
+```
+Keep `DASHBOARD_BIND=127.0.0.1:8080` so only the tunnel on this computer can
+reach the app directly. `dashboard.env` holds secrets: never share it or put it
+in the repo.
+
+## 3. Put it on the internet, with HTTPS
+Don't open ports on your router. Use a tunnel, which gives the app a public
+HTTPS address and forwards it to this computer.
+
+**Tailscale Funnel** (free, no domain needed):
+1. Install Tailscale on the computer and sign in.
+2. In the Tailscale admin console, enable HTTPS certificates and Funnel.
+3. Run `tailscale funnel --bg 8080`. It prints your address, like
+   `https://roma-pc.tail1234.ts.net`. Use that as `DASHBOARD_PUBLIC_ORIGIN`.
+
+**Cloudflare Tunnel** (free, if the studio owns a domain on Cloudflare):
+create a tunnel in Cloudflare Zero Trust, point a hostname such as
+`dashboard.<your domain>` at `http://localhost:8080`, and run `cloudflared` as
+a service. Use that hostname as `DASHBOARD_PUBLIC_ORIGIN`.
+
+## 4. Start it
+Run `dashboard-server` (double-click on Windows, or from a terminal in the
+folder). The first time, the window prints a one-time **setup code**. Open your
+public address, enter the code, and create the first admin account. Then invite
+everyone from **Settings > People**.
+
+## 5. Keep it running
+- **Windows**: Task Scheduler > Create Task > "At startup", run
+  `dashboard-server.exe` with "Start in" set to the folder; tick "Run whether
+  user is logged on or not".
+- **macOS**: a LaunchAgent, or add it to Login Items and keep the user logged in.
+- **Linux**: a systemd service (see [deploy.md](deploy.md)).
+Also stop the computer from sleeping.
+
+## Backups
+Copy the `data/` folder somewhere else regularly, ideally while the app is
+stopped, or use Settings > Data for a JSON export. Losing `data/` means losing
+everything.
+
+## Updating
+Stop the app, replace the program and `web/` with the new download (keep
+`data/` and `dashboard.env`), start it again. Database changes apply
+automatically.
+
+## Google Calendar
+Optional. See [google-calendar.md](google-calendar.md).

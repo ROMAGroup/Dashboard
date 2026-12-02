@@ -1,0 +1,106 @@
+pub mod account;
+pub mod activity;
+pub mod admin;
+pub mod calendar;
+pub mod entries;
+pub mod info_types;
+pub mod roles;
+pub mod teams;
+pub mod users;
+
+use axum::Json;
+use axum::Router;
+use axum::extract::State;
+use axum::routing::{delete, get, post, put};
+use serde_json::{Value, json};
+
+use crate::AppState;
+
+pub fn api() -> Router<AppState> {
+    Router::new()
+        .route("/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/meta", get(meta))
+        // First run, sign-in, own account
+        .route("/setup", get(account::setup_status).post(account::setup))
+        .route("/auth/login", post(account::login))
+        .route("/auth/logout", post(account::logout))
+        .route("/auth/me", get(account::me))
+        .route("/me", put(account::update_me))
+        .route("/me/password", post(account::change_password))
+        .route(
+            "/me/sign-out-everywhere",
+            post(account::sign_out_everywhere),
+        )
+        .route(
+            "/me/calendar-feed",
+            get(calendar::feed_status)
+                .post(calendar::rotate_feed)
+                .delete(calendar::delete_feed),
+        )
+        // Invites and password resets
+        .route(
+            "/invites",
+            get(users::list_invites).post(users::create_invite),
+        )
+        .route("/invites/{id}", delete(users::revoke_invite))
+        .route("/invites/lookup", post(account::lookup_invite))
+        .route("/invites/accept", post(account::accept_invite))
+        // People and teams
+        .route("/users", get(users::list))
+        .route("/users/{id}", put(users::update))
+        .route("/users/{id}/reset-link", post(users::reset_link))
+        .route("/roles", get(roles::list).post(roles::create))
+        .route("/roles/{key}", put(roles::update).delete(roles::remove))
+        .route("/teams", get(teams::list).post(teams::create))
+        .route("/teams/{id}", put(teams::update).delete(teams::remove))
+        .route("/teams/{id}/members", put(teams::set_member))
+        .route(
+            "/teams/{id}/members/{user_id}",
+            delete(teams::remove_member),
+        )
+        // Everything people enter
+        .route("/entries", get(entries::list).post(entries::create))
+        .route(
+            "/entries/{id}",
+            get(entries::detail)
+                .put(entries::update)
+                .delete(entries::archive),
+        )
+        .route("/entries/{id}/restore", post(entries::restore))
+        .route("/entries/{id}/purge", post(entries::purge))
+        .route("/entries/{id}/readings", post(entries::add_reading))
+        .route("/readings/{id}", delete(entries::delete_reading))
+        .route("/entries/{id}/comments", post(entries::add_comment))
+        .route("/comments/{id}", delete(entries::delete_comment))
+        .route("/tags", get(entries::tags))
+        .route(
+            "/info-types",
+            get(info_types::list).post(info_types::create),
+        )
+        .route(
+            "/info-types/{id}",
+            put(info_types::update).delete(info_types::remove),
+        )
+        .route("/activity", get(activity::list))
+        // Google Calendar
+        .route(
+            "/google",
+            get(crate::google::status)
+                .put(crate::google::settings)
+                .delete(crate::google::disconnect),
+        )
+        .route("/google/connect", post(crate::google::connect))
+        .route("/google/callback", get(crate::google::callback))
+        .route("/google/sync", post(crate::google::sync_now))
+        // Admin
+        .route("/admin/export", get(admin::export))
+}
+
+async fn meta(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "studio_name": state.config.studio_name,
+        "version": env!("CARGO_PKG_VERSION"),
+        "google_configured": state.config.google.is_some(),
+        "needs_setup": state.current_setup_code().is_some(),
+    }))
+}
