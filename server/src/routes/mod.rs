@@ -94,6 +94,8 @@ pub fn api() -> Router<AppState> {
         .route("/google/sync", post(crate::google::sync_now))
         // Admin
         .route("/admin/export", get(admin::export))
+        // Software health (reads shared with /v1, plus management)
+        .merge(crate::health::routes::api())
 }
 
 async fn meta(State(state): State<AppState>) -> Json<Value> {
