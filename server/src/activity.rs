@@ -1,0 +1,51 @@
+//! The history log. Every change writes one row; nothing edits or removes rows.
+
+use rusqlite::{Connection, params};
+
+use crate::db::now;
+use crate::error::AppResult;
+
+pub struct Act<'a> {
+    pub action: &'a str,
+    pub entry_id: Option<i64>,
+    pub entry_kind: Option<&'a str>,
+    pub entry_title: &'a str,
+    /// `studio`, `team` or `admin` (account and settings changes).
+    pub visibility: &'a str,
+    pub team_id: Option<i64>,
+    pub detail: String,
+}
+
+impl<'a> Act<'a> {
+    /// An admin-only row about accounts or settings.
+    pub fn admin(action: &'a str, title: &'a str, detail: String) -> Self {
+        Act {
+            action,
+            entry_id: None,
+            entry_kind: None,
+            entry_title: title,
+            visibility: "admin",
+            team_id: None,
+            detail,
+        }
+    }
+}
+
+pub fn log(conn: &Connection, actor: Option<i64>, a: Act<'_>) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO activity (at, actor_id, action, entry_id, entry_kind, entry_title, visibility, team_id, detail)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            now(),
+            actor,
+            a.action,
+            a.entry_id,
+            a.entry_kind,
+            a.entry_title,
+            a.visibility,
+            a.team_id,
+            a.detail
+        ],
+    )?;
+    Ok(())
+}

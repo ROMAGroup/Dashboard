@@ -1,0 +1,425 @@
+//! First-run setup, sign-in, sign-out, invites and the signed-in user's account.
+
+use std::net::SocketAddr;
+
+use axum::Json;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, header};
+use axum::response::{IntoResponse, Response};
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::AppState;
+use crate::activity::{self, Act};
+use crate::auth::{self, CurrentUser, Role};
+use crate::crypto;
+use crate::db::now;
+use crate::error::{AppError, AppResult};
+
+pub fn normalize_email(email: &str) -> AppResult<String> {
+    let e = email.trim().to_lowercase();
+    let valid = e.len() <= 254
+        && e.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+        })
+        && !e.chars().any(char::is_whitespace);
+    if valid {
+        Ok(e)
+    } else {
+        Err(AppError::bad("Enter a valid email address."))
+    }
+}
+
+pub fn clean_name(name: &str) -> AppResult<String> {
+    let n = name.trim();
+    if n.is_empty() || n.chars().count() > 80 {
+        return Err(AppError::bad("Enter a name between 1 and 80 characters."));
+    }
+    Ok(n.to_string())
+}
+
+fn user_agent(headers: &HeaderMap) -> String {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn with_cookie(cookie: String, body: serde_json::Value) -> Response {
+    ([(header::SET_COOKIE, cookie)], Json(body)).into_response()
+}
+
+pub async fn setup_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(json!({ "needs_setup": state.current_setup_code().is_some() }))
+}
+
+#[derive(Deserialize)]
+pub struct SetupInput {
+    code: String,
+    name: String,
+    email: String,
+    password: String,
+}
+
+/// Creates the first admin. Needs the setup code printed in the server log,
+/// so whoever can reach the page first cannot claim the studio.
+pub async fn setup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<SetupInput>,
+) -> AppResult<Response> {
+    let expected = state.current_setup_code().ok_or(AppError::Forbidden)?;
+    let given = input.code.trim().to_uppercase();
+    if !crypto::constant_time_eq(&given, &expected.to_uppercase()) {
+        return Err(AppError::bad(
+            "That setup code is not right. Check the server log.",
+        ));
+    }
+    let email = normalize_email(&input.email)?;
+    let name = clean_name(&input.name)?;
+    crypto::validate_password(&input.password)?;
+    let hash = crypto::hash_password(&input.password)?;
+    let ua = user_agent(&headers);
+    let token = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))?;
+            if exists {
+                return Err(AppError::Forbidden);
+            }
+            tx.execute(
+                "INSERT INTO users (email, name, role, password_hash, created_at) VALUES (?1, ?2, 'admin', ?3, ?4)",
+                params![email, name, hash, now()],
+            )?;
+            let id = tx.last_insert_rowid();
+            activity::log(&tx, Some(id), Act::admin("account.created", &name, "First admin set up the dashboard".into()))?;
+            let token = auth::create_session(&tx, id, &ua)?;
+            tx.commit()?;
+            Ok(token)
+        })
+        .await?;
+    *state.setup_code.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    Ok(with_cookie(
+        auth::session_cookie(&state, &token),
+        json!({ "ok": true }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct LoginInput {
+    email: String,
+    password: String,
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<LoginInput>,
+) -> AppResult<Response> {
+    let email = input.email.trim().to_lowercase();
+    let ip = auth::client_ip(&headers, Some(peer.ip()), state.config.trust_proxy);
+    state.limiter.check(ip, &email)?;
+    let ua = user_agent(&headers);
+    let email2 = email.clone();
+    let result = state
+        .db
+        .call(move |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT id, password_hash, disabled FROM users WHERE email = ?1",
+                    [&email2],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, bool>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            match row {
+                Some((id, hash, false)) if crypto::verify_password(&input.password, &hash) => {
+                    Ok(Some(auth::create_session(conn, id, &ua)?))
+                }
+                Some(_) => Ok(None),
+                None => {
+                    crypto::burn_password_check(&input.password);
+                    Ok(None)
+                }
+            }
+        })
+        .await?;
+    match result {
+        Some(token) => {
+            state.limiter.succeed(&email);
+            Ok(with_cookie(
+                auth::session_cookie(&state, &token),
+                json!({ "ok": true }),
+            ))
+        }
+        None => {
+            state.limiter.fail(ip, &email);
+            Err(AppError::BadRequest(
+                "That email and password don't match an active account.".into(),
+            ))
+        }
+    }
+}
+
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
+    if let Some(token) = auth::read_cookie(&headers, state.config.session_cookie_name()) {
+        let hash = crypto::hash_token(&token);
+        state
+            .db
+            .call(move |conn| {
+                conn.execute("DELETE FROM sessions WHERE token_hash = ?1", [hash])?;
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(with_cookie(
+        auth::clear_cookie(&state),
+        json!({ "ok": true }),
+    ))
+}
+
+pub async fn me(user: CurrentUser) -> Json<CurrentUser> {
+    Json(user)
+}
+
+#[derive(Deserialize)]
+pub struct UpdateMe {
+    name: String,
+    #[serde(default)]
+    title: String,
+}
+
+pub async fn update_me(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(input): Json<UpdateMe>,
+) -> AppResult<Json<serde_json::Value>> {
+    let name = clean_name(&input.name)?;
+    let title: String = input.title.trim().chars().take(80).collect();
+    state
+        .db
+        .call(move |conn| {
+            conn.execute(
+                "UPDATE users SET name = ?1, title = ?2 WHERE id = ?3",
+                params![name, title, user.id],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct ChangePassword {
+    current: String,
+    new: String,
+}
+
+/// Changing the password signs out every other session.
+pub async fn change_password(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    headers: HeaderMap,
+    Json(input): Json<ChangePassword>,
+) -> AppResult<Response> {
+    crypto::validate_password(&input.new)?;
+    let new_hash = crypto::hash_password(&input.new)?;
+    let ua = user_agent(&headers);
+    let token = state
+        .db
+        .call(move |conn| {
+            let hash: String = conn.query_row(
+                "SELECT password_hash FROM users WHERE id = ?1",
+                [user.id],
+                |r| r.get(0),
+            )?;
+            if !crypto::verify_password(&input.current, &hash) {
+                return Err(AppError::bad("Your current password is not right."));
+            }
+            let tx = conn.transaction()?;
+            tx.execute(
+                "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+                params![new_hash, user.id],
+            )?;
+            tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user.id])?;
+            activity::log(
+                &tx,
+                Some(user.id),
+                Act::admin(
+                    "account.password",
+                    &user.name,
+                    "Changed their password".into(),
+                ),
+            )?;
+            let token = auth::create_session(&tx, user.id, &ua)?;
+            tx.commit()?;
+            Ok(token)
+        })
+        .await?;
+    Ok(with_cookie(
+        auth::session_cookie(&state, &token),
+        json!({ "ok": true }),
+    ))
+}
+
+pub async fn sign_out_everywhere(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> AppResult<Response> {
+    state
+        .db
+        .call(move |conn| {
+            conn.execute("DELETE FROM sessions WHERE user_id = ?1", [user.id])?;
+            Ok(())
+        })
+        .await?;
+    Ok(with_cookie(
+        auth::clear_cookie(&state),
+        json!({ "ok": true }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct TokenInput {
+    token: String,
+}
+
+struct InviteRow {
+    id: i64,
+    email: Option<String>,
+    role: String,
+    reset_user_id: Option<i64>,
+}
+
+fn find_invite(conn: &rusqlite::Connection, token: &str) -> AppResult<Option<InviteRow>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, email, role, reset_user_id FROM invites
+             WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
+            params![crypto::hash_token(token), now()],
+            |r| {
+                Ok(InviteRow {
+                    id: r.get(0)?,
+                    email: r.get(1)?,
+                    role: r.get(2)?,
+                    reset_user_id: r.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Tells the invite page what kind of link it is. POST so the token never
+/// lands in access logs as a query string.
+pub async fn lookup_invite(
+    State(state): State<AppState>,
+    Json(input): Json<TokenInput>,
+) -> AppResult<Json<serde_json::Value>> {
+    state
+        .db
+        .call(move |conn| {
+            let Some(inv) = find_invite(conn, &input.token)? else {
+                return Ok(Json(json!({ "valid": false })));
+            };
+            let reset_for = match inv.reset_user_id {
+                Some(uid) => Some(conn.query_row(
+                    "SELECT name, email FROM users WHERE id = ?1",
+                    [uid],
+                    |r| Ok(json!({ "name": r.get::<_, String>(0)?, "email": r.get::<_, String>(1)? })),
+                )?),
+                None => None,
+            };
+            Ok(Json(json!({ "valid": true, "email": inv.email, "role": inv.role, "reset_for": reset_for })))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+pub struct AcceptInput {
+    token: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    email: String,
+    password: String,
+}
+
+pub async fn accept_invite(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<AcceptInput>,
+) -> AppResult<Response> {
+    crypto::validate_password(&input.password)?;
+    let hash = crypto::hash_password(&input.password)?;
+    let ua = user_agent(&headers);
+    let token = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let inv = find_invite(&tx, &input.token)?
+                .ok_or_else(|| AppError::bad("This link has expired or was already used. Ask an admin for a new one."))?;
+            let n = now();
+            let user_id = if let Some(uid) = inv.reset_user_id {
+                tx.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![hash, uid])?;
+                tx.execute("DELETE FROM sessions WHERE user_id = ?1", [uid])?;
+                let name: String = tx.query_row("SELECT name FROM users WHERE id = ?1", [uid], |r| r.get(0))?;
+                activity::log(&tx, Some(uid), Act::admin("account.reset", &name, "Reset their password from a reset link".into()))?;
+                uid
+            } else {
+                let email = match &inv.email {
+                    Some(e) => e.clone(),
+                    None => normalize_email(&input.email)?,
+                };
+                let name = clean_name(&input.name)?;
+                let role = Role::parse(&inv.role)?;
+                tx.execute(
+                    "INSERT INTO users (email, name, role, password_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![email, name, role.as_str(), hash, n],
+                )
+                .map_err(|e| match AppError::from(e) {
+                    AppError::Conflict(_) => AppError::Conflict("An account with that email already exists.".into()),
+                    other => other,
+                })?;
+                let uid = tx.last_insert_rowid();
+                activity::log(&tx, Some(uid), Act::admin("account.joined", &name, format!("Joined as {}", role.as_str())))?;
+                uid
+            };
+            tx.execute("UPDATE invites SET used_at = ?1, used_by = ?2 WHERE id = ?3", params![n, user_id, inv.id])?;
+            let token = auth::create_session(&tx, user_id, &ua)?;
+            tx.commit()?;
+            Ok(token)
+        })
+        .await?;
+    Ok(with_cookie(
+        auth::session_cookie(&state, &token),
+        json!({ "ok": true }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_validation() {
+        assert_eq!(
+            normalize_email("  Ana@Studio.Example ").unwrap(),
+            "ana@studio.example"
+        );
+        for bad in ["", "no-at", "@x.com", "a@nodot", "a b@x.com", "a@.com"] {
+            assert!(normalize_email(bad).is_err(), "{bad}");
+        }
+    }
+}

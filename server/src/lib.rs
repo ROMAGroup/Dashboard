@@ -1,0 +1,113 @@
+//! ROMA Dashboard server: JSON API under `/api`, a private calendar feed under
+//! `/feed`, and the built web app for everything else.
+
+pub mod activity;
+pub mod auth;
+pub mod config;
+pub mod crypto;
+pub mod db;
+pub mod error;
+pub mod google;
+pub mod ics;
+pub mod routes;
+pub mod security;
+pub mod seed;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::{HeaderValue, header};
+use axum::middleware;
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::timeout::TimeoutLayer;
+
+use crate::auth::LoginLimiter;
+use crate::config::Config;
+use crate::db::Db;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Db,
+    pub config: Arc<Config>,
+    pub limiter: Arc<LoginLimiter>,
+    /// First-run setup code; `None` once any account exists.
+    pub setup_code: Arc<Mutex<Option<String>>>,
+    pub http: reqwest::Client,
+}
+
+impl AppState {
+    pub fn new(config: Config) -> Result<Self, String> {
+        let db = Db::open(&config.database_path).map_err(|e| format!("{e:?}"))?;
+        let has_users: bool = db
+            .with(|c| Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))?))
+            .map_err(|e| format!("{e:?}"))?;
+        let setup_code = if has_users {
+            None
+        } else {
+            Some(
+                config
+                    .setup_token
+                    .clone()
+                    .unwrap_or_else(crypto::setup_code),
+            )
+        };
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent("roma-dashboard")
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(AppState {
+            db,
+            config: Arc::new(config),
+            limiter: Arc::new(LoginLimiter::default()),
+            setup_code: Arc::new(Mutex::new(setup_code)),
+            http,
+        })
+    }
+
+    pub fn current_setup_code(&self) -> Option<String> {
+        self.setup_code
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    let mut app = Router::new()
+        .nest("/api", routes::api())
+        .route("/feed/{token}", axum::routing::get(routes::calendar::feed));
+
+    if let Some(dir) = &state.config.web_dir {
+        let index = dir.join("index.html");
+        // Hashed build assets never change, so cache them hard.
+        let assets = Router::new()
+            .fallback_service(ServeDir::new(dir.join("assets")))
+            .layer(SetResponseHeaderLayer::overriding(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            ));
+        app = app
+            .nest("/assets", assets)
+            .fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+    }
+
+    app.layer(middleware::from_fn_with_state(
+        state.clone(),
+        security::csrf_guard,
+    ))
+    .layer(middleware::from_fn_with_state(
+        state.clone(),
+        security::hsts,
+    ))
+    .layer(middleware::from_fn(security::security_headers))
+    .layer(RequestBodyLimitLayer::new(1024 * 1024))
+    .layer(TimeoutLayer::with_status_code(
+        axum::http::StatusCode::REQUEST_TIMEOUT,
+        Duration::from_secs(30),
+    ))
+    .with_state(state)
+}

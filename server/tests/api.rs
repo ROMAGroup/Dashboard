@@ -1,0 +1,793 @@
+//! End-to-end tests of the HTTP API against an in-memory database.
+
+use std::net::SocketAddr;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode};
+use dashboard_server::config::Config;
+use dashboard_server::{AppState, router};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const SETUP: &str = "test-setup-token-123456";
+const PW: &str = "a long enough password";
+
+struct Res {
+    status: StatusCode,
+    body: Value,
+    text: String,
+    headers: axum::http::HeaderMap,
+}
+
+#[derive(Clone)]
+struct Client {
+    app: Router,
+    cookie: Option<String>,
+}
+
+impl Client {
+    fn new(app: &Router) -> Self {
+        Client {
+            app: app.clone(),
+            cookie: None,
+        }
+    }
+
+    async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        csrf: bool,
+        origin: Option<&str>,
+    ) -> Res {
+        let mut b = Request::builder().method(method).uri(path);
+        if csrf {
+            b = b.header("x-roma-request", "1");
+        }
+        if let Some(o) = origin {
+            b = b.header("origin", o);
+        }
+        if let Some(c) = &self.cookie {
+            b = b.header("cookie", c);
+        }
+        let mut req = match body {
+            Some(v) => b
+                .header("content-type", "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        };
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 9], 4000))));
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        if let Some(sc) = headers.get("set-cookie").and_then(|v| v.to_str().ok()) {
+            let pair = sc.split(';').next().unwrap().to_string();
+            self.cookie = if pair.ends_with('=') {
+                None
+            } else {
+                Some(pair)
+            };
+        }
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Res {
+            status,
+            body,
+            text,
+            headers,
+        }
+    }
+
+    async fn get(&mut self, path: &str) -> Res {
+        self.send("GET", path, None, false, None).await
+    }
+    async fn post(&mut self, path: &str, body: Value) -> Res {
+        self.send("POST", path, Some(body), true, None).await
+    }
+    async fn put(&mut self, path: &str, body: Value) -> Res {
+        self.send("PUT", path, Some(body), true, None).await
+    }
+    async fn delete(&mut self, path: &str) -> Res {
+        self.send("DELETE", path, None, true, None).await
+    }
+}
+
+fn app() -> Router {
+    router(AppState::new(Config::for_tests()).unwrap())
+}
+
+async fn admin(app: &Router) -> Client {
+    let mut c = Client::new(app);
+    let r = c
+        .post("/api/setup", json!({ "code": SETUP, "name": "Avery", "email": "avery@studio.example", "password": PW }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    c
+}
+
+async fn invite(admin: &mut Client, role: &str, name: &str, email: &str) -> Client {
+    let r = admin
+        .post("/api/invites", json!({ "role": role, "email": email }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let url = r.body["url"].as_str().unwrap();
+    let token = url.split('#').nth(1).unwrap();
+    let mut c = Client::new(&admin.app);
+    let r = c
+        .post(
+            "/api/invites/accept",
+            json!({ "token": token, "name": name, "password": PW }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    c
+}
+
+async fn me(c: &mut Client) -> Value {
+    c.get("/api/auth/me").await.body
+}
+
+#[tokio::test]
+async fn first_run_setup_needs_the_code_and_only_works_once() {
+    let app = app();
+    let mut c = Client::new(&app);
+    assert_eq!(c.get("/api/meta").await.body["needs_setup"], true);
+    let r = c
+        .post("/api/setup", json!({ "code": "wrong-code-wrong", "name": "X", "email": "x@studio.example", "password": PW }))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = c
+        .post(
+            "/api/setup",
+            json!({ "code": SETUP, "name": "X", "email": "x@studio.example", "password": "short" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let mut a = admin(&app).await;
+    assert_eq!(me(&mut a).await["role"], "admin");
+    assert_eq!(c.get("/api/meta").await.body["needs_setup"], false);
+    let r = Client::new(&app)
+        .post(
+            "/api/setup",
+            json!({ "code": SETUP, "name": "Y", "email": "y@studio.example", "password": PW }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn everything_needs_a_session() {
+    let app = app();
+    let mut c = Client::new(&app);
+    for path in [
+        "/api/entries",
+        "/api/users",
+        "/api/teams",
+        "/api/activity",
+        "/api/auth/me",
+        "/api/admin/export",
+    ] {
+        assert_eq!(c.get(path).await.status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn writes_need_the_csrf_header_and_same_origin() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let body = json!({ "kind": "note", "title": "Hello" });
+    let r = a
+        .send("POST", "/api/entries", Some(body.clone()), false, None)
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = a
+        .send(
+            "POST",
+            "/api/entries",
+            Some(body.clone()),
+            true,
+            Some("https://evil.example"),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = a
+        .send(
+            "POST",
+            "/api/entries",
+            Some(body),
+            true,
+            Some("http://localhost:8080"),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}
+
+#[tokio::test]
+async fn responses_carry_security_headers_and_cookie_flags() {
+    let app = app();
+    let mut c = Client::new(&app);
+    let r = c
+        .post(
+            "/api/setup",
+            json!({ "code": SETUP, "name": "A", "email": "a@studio.example", "password": PW }),
+        )
+        .await;
+    let cookie = r.headers.get("set-cookie").unwrap().to_str().unwrap();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    let r = c.get("/api/auth/me").await;
+    let csp = r
+        .headers
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("frame-ancestors 'none'") && csp.contains("script-src 'self'"));
+    assert_eq!(r.headers.get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(r.headers.get("cache-control").unwrap(), "no-store");
+}
+
+#[tokio::test]
+async fn login_logout_and_rate_limit() {
+    let app = app();
+    let mut a = admin(&app).await;
+    a.post("/api/auth/logout", json!({})).await;
+    assert_eq!(a.get("/api/auth/me").await.status, StatusCode::UNAUTHORIZED);
+
+    let mut c = Client::new(&app);
+    for _ in 0..8 {
+        let r = c
+            .post(
+                "/api/auth/login",
+                json!({ "email": "avery@studio.example", "password": "wrong password!!" }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    }
+    let r = c
+        .post(
+            "/api/auth/login",
+            json!({ "email": "avery@studio.example", "password": PW }),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "locked even with the right password"
+    );
+
+    let r = c
+        .post(
+            "/api/auth/login",
+            json!({ "email": "nobody@studio.example", "password": PW }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn roles_limit_what_people_can_do() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut m = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let mut v = invite(&mut a, "viewer", "Remy", "remy@studio.example").await;
+
+    let r = m
+        .post(
+            "/api/entries",
+            json!({ "kind": "note", "title": "Member note" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let id = r.body["id"].as_i64().unwrap();
+    assert_eq!(r.body["can_edit"], true);
+
+    assert_eq!(
+        v.post("/api/entries", json!({ "kind": "note", "title": "Nope" }))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let r = v.get(&format!("/api/entries/{id}")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["entry"]["can_edit"], false);
+    assert_eq!(
+        v.post(
+            &format!("/api/entries/{id}/comments"),
+            json!({ "body": "hi" })
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+
+    // Admin-only endpoints.
+    for (method, path) in [
+        ("POST", "/api/invites"),
+        ("POST", "/api/teams"),
+        ("GET", "/api/admin/export"),
+        ("POST", "/api/info-types"),
+    ] {
+        let r = m
+            .send(
+                method,
+                path,
+                Some(json!({ "role": "member", "name": "x", "kind": "team", "fields": [] })),
+                true,
+                None,
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn team_only_entries_stay_inside_the_team() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let mut sol = invite(&mut a, "member", "Sol", "sol@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+
+    let team = a
+        .post(
+            "/api/teams",
+            json!({ "name": "Engine", "kind": "team", "followed_tags": ["engine"] }),
+        )
+        .await
+        .body["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        a.put(
+            &format!("/api/teams/{team}/members"),
+            json!({ "user_id": jun_id, "role": "member" })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+
+    // Sol is not in the team and cannot make entries private to it.
+    let r = sol
+        .post(
+            "/api/entries",
+            json!({ "kind": "note", "title": "x", "visibility": "team", "team_id": team }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let r = jun
+        .post("/api/entries", json!({ "kind": "note", "title": "Secret frame budget", "body": "budget", "visibility": "team", "team_id": team }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let secret = r.body["id"].as_i64().unwrap();
+    let public = jun
+        .post(
+            "/api/entries",
+            json!({ "kind": "note", "title": "Public engine note", "tags": ["engine"] }),
+        )
+        .await
+        .body["id"]
+        .as_i64()
+        .unwrap();
+
+    // Sol sees the public note, not the private one: not in lists, search, detail, history or feed.
+    let list = sol.get("/api/entries").await.body;
+    let ids: Vec<i64> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_i64().unwrap())
+        .collect();
+    assert!(ids.contains(&public) && !ids.contains(&secret));
+    assert_eq!(
+        sol.get("/api/entries?q=budget")
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        sol.get(&format!("/api/entries/{secret}")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let hist = sol.get("/api/activity").await.text;
+    assert!(!hist.contains("Secret frame budget"));
+    assert_eq!(
+        sol.put(
+            &format!("/api/entries/{secret}"),
+            json!({ "title": "pwned" })
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Team lens: assigned entries plus followed tags.
+    let lens = jun.get(&format!("/api/entries?team={team}")).await.body;
+    assert_eq!(lens.as_array().unwrap().len(), 2);
+
+    // Jun and the admin can see it.
+    assert_eq!(
+        jun.get(&format!("/api/entries/{secret}")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        a.get(&format!("/api/entries/{secret}")).await.status,
+        StatusCode::OK
+    );
+
+    // Making a studio entry team-only hides its earlier history from outsiders.
+    let r = jun.get(&format!("/api/entries/{public}")).await.body["entry"].clone();
+    let mut upd = r.clone();
+    upd["visibility"] = json!("team");
+    upd["team_id"] = json!(team);
+    assert_eq!(
+        jun.put(&format!("/api/entries/{public}"), upd).await.status,
+        StatusCode::OK
+    );
+    assert!(
+        !sol.get("/api/activity")
+            .await
+            .text
+            .contains("Public engine note")
+    );
+
+    // Deleting the team keeps its entries private (admins only).
+    assert_eq!(
+        a.delete(&format!("/api/teams/{team}")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        jun.get(&format!("/api/entries/{secret}")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        a.get(&format!("/api/entries/{secret}")).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn validation_rejects_unsafe_or_broken_input() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let r = a
+        .post("/api/entries", json!({ "kind": "meeting", "title": "Sync", "date_start": "2026-03-14T18:00:00Z", "data": { "link": "javascript:alert(1)" } }))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        a.post(
+            "/api/entries",
+            json!({ "kind": "meeting", "title": "No date" })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        a.post("/api/entries", json!({ "kind": "nope", "title": "x" }))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        a.post("/api/entries", json!({ "kind": "note", "title": "  " }))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    let r = a
+        .post("/api/entries", json!({ "kind": "event", "title": "Backwards", "all_day": true, "date_start": "2026-03-14", "date_end": "2026-03-10" }))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // Unknown data keys are dropped; goal progress follows key results.
+    let r = a
+        .post("/api/entries", json!({
+            "kind": "goal", "title": "Prototype", "status": "on_track", "progress": 99,
+            "data": { "evil": "<script>", "key_results": [{ "text": "a", "done": true }, { "text": "b", "done": false }, { "text": "", "done": true }] }
+        }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["progress"], 50);
+    assert!(r.body["data"].get("evil").is_none());
+    assert_eq!(r.body["data"]["key_results"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn concurrent_edits_are_detected() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut m = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let e = a
+        .post("/api/entries", json!({ "kind": "note", "title": "Draft" }))
+        .await
+        .body;
+    let id = e["id"].as_i64().unwrap();
+    let stale = e["updated_at"].clone();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let r = m
+        .put(
+            &format!("/api/entries/{id}"),
+            json!({ "title": "Jun's edit", "expected_updated_at": stale }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = a
+        .put(
+            &format!("/api/entries/{id}"),
+            json!({ "title": "Avery's edit", "expected_updated_at": stale }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert!(r.body["error"].as_str().unwrap().contains("Jun"));
+}
+
+#[tokio::test]
+async fn monitors_goals_comments_and_history() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let m = a
+        .post("/api/entries", json!({ "kind": "monitor", "title": "Build size", "data": { "unit": "MB", "warn_above": 250 } }))
+        .await
+        .body;
+    let id = m["id"].as_i64().unwrap();
+    assert_eq!(m["status"], "no_data");
+    let r = a
+        .post(
+            &format!("/api/entries/{id}/readings"),
+            json!({ "value": 200 }),
+        )
+        .await;
+    assert_eq!(r.body["status"], "ok");
+    let r = a
+        .post(
+            &format!("/api/entries/{id}/readings"),
+            json!({ "value": 260 }),
+        )
+        .await;
+    assert_eq!(r.body["status"], "warn");
+    assert_eq!(r.body["readings"].as_array().unwrap().len(), 2);
+
+    assert_eq!(
+        a.post(
+            &format!("/api/entries/{id}/comments"),
+            json!({ "body": "Too big" })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let d = a.get(&format!("/api/entries/{id}")).await.body;
+    assert_eq!(d["comments"].as_array().unwrap().len(), 1);
+    let actions: Vec<&str> = d["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        vec![
+            "entry.commented",
+            "entry.reading",
+            "entry.reading",
+            "entry.created"
+        ]
+    );
+
+    // Archive, restore, and purge with redacted history.
+    assert_eq!(
+        a.delete(&format!("/api/entries/{id}")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        a.get("/api/entries?kind=monitor")
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        a.post(&format!("/api/entries/{id}/restore"), json!({}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        a.post(&format!("/api/entries/{id}/purge"), json!({}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    a.delete(&format!("/api/entries/{id}")).await;
+    assert_eq!(
+        a.post(&format!("/api/entries/{id}/purge"), json!({}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert!(!a.get("/api/activity").await.text.contains("Build size"));
+}
+
+#[tokio::test]
+async fn info_types_validate_their_fields() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let r = a
+        .post("/api/info-types", json!({ "name": "Tools", "fields": [
+            { "label": "Plan", "type": "select", "options": ["Free", "Paid"], "required": true },
+            { "label": "Link", "type": "url" },
+            { "label": "Seats", "type": "number" }
+        ]}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let t = r.body["id"].as_i64().unwrap();
+    let mk = |values: Value| json!({ "kind": "info", "title": "Editor", "info_type_id": t, "data": { "values": values } });
+    assert_eq!(
+        a.post("/api/entries", mk(json!({ "plan": "Gold" })))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        a.post("/api/entries", mk(json!({ "link": "https://x.example" })))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        a.post(
+            "/api/entries",
+            mk(json!({ "plan": "Free", "link": "javascript:x" }))
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    let r = a
+        .post(
+            "/api/entries",
+            mk(json!({ "plan": "Paid", "seats": "3", "junk": 1 })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(
+        r.body["data"]["values"],
+        json!({ "plan": "Paid", "seats": 3.0 })
+    );
+    assert_eq!(
+        a.delete(&format!("/api/info-types/{t}")).await.status,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn admins_cannot_lock_the_studio_out() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let my_id = me(&mut a).await["id"].as_i64().unwrap();
+    let r = a
+        .put(
+            &format!("/api/users/{my_id}"),
+            json!({ "name": "Avery", "role": "member", "disabled": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let mut m = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut m).await["id"].as_i64().unwrap();
+    let r = a
+        .put(
+            &format!("/api/users/{jun_id}"),
+            json!({ "name": "Jun", "role": "member", "disabled": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        m.get("/api/auth/me").await.status,
+        StatusCode::UNAUTHORIZED,
+        "disabling ends sessions"
+    );
+}
+
+#[tokio::test]
+async fn invites_and_reset_links_are_single_use() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let url = a
+        .post("/api/invites", json!({ "role": "member" }))
+        .await
+        .body["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let token = url.split('#').nth(1).unwrap().to_string();
+    let mut c = Client::new(&app);
+    assert_eq!(
+        c.post("/api/invites/lookup", json!({ "token": token }))
+            .await
+            .body["valid"],
+        true
+    );
+    let r = c
+        .post(
+            "/api/invites/accept",
+            json!({ "token": token, "name": "Kit", "email": "kit@studio.example", "password": PW }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = Client::new(&app)
+        .post("/api/invites/accept", json!({ "token": token, "name": "Kit2", "email": "kit2@studio.example", "password": PW }))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let kit_id = me(&mut c).await["id"].as_i64().unwrap();
+    let url = a
+        .post(&format!("/api/users/{kit_id}/reset-link"), json!({}))
+        .await
+        .body["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let token = url.split('#').nth(1).unwrap().to_string();
+    let mut fresh = Client::new(&app);
+    let r = fresh
+        .post(
+            "/api/invites/accept",
+            json!({ "token": token, "password": "a brand new password" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(
+        c.get("/api/auth/me").await.status,
+        StatusCode::UNAUTHORIZED,
+        "reset ends old sessions"
+    );
+    assert_eq!(me(&mut fresh).await["email"], "kit@studio.example");
+}
+
+#[tokio::test]
+async fn calendar_feed_is_private_and_revocable() {
+    let app = app();
+    let mut a = admin(&app).await;
+    a.post("/api/entries", json!({ "kind": "event", "title": "Game jam, weekend", "all_day": true, "date_start": chrono_today() })).await;
+    let url = a.post("/api/me/calendar-feed", json!({})).await.body["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = url.trim_start_matches("http://localhost:8080");
+    let mut anon = Client::new(&app);
+    let r = anon.get(path).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.text.contains("BEGIN:VCALENDAR") && r.text.contains("SUMMARY:Game jam\\, weekend"));
+    a.delete("/api/me/calendar-feed").await;
+    assert_eq!(anon.get(path).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn export_leaves_out_secrets() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let r = a.get("/api/admin/export").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(!r.text.contains("password_hash") && !r.text.contains("argon2"));
+    assert!(r.text.contains("avery@studio.example"));
+}
+
+fn chrono_today() -> String {
+    chrono::Utc::now().format("%Y-%m-%d").to_string()
+}
