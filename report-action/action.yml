@@ -59,7 +59,7 @@ runs:
         echo "key=dashboard-report-$RUNNER_OS-$RUNNER_ARCH-$hash" >> "$GITHUB_OUTPUT"
     - name: Restore the uploader
       id: cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/dashboard-report
         key: ${{ steps.key.outputs.key }}
