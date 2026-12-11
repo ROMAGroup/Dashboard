@@ -56,6 +56,10 @@ folder). The first time, the window prints a one-time **setup code**. Open your
 public address, enter the code, and create the first admin account. Then invite
 everyone from **Settings > People**.
 
+Everyone can then open that address on any device, and install it as an app
+on their phone or computer (Help > More you can do > Install it as an app).
+Installing needs HTTPS, which the tunnel provides.
+
 ## 5. Keep it running
 - **Windows**: Task Scheduler > Create Task > "At startup", run
   `dashboard-server.exe` with "Start in" set to the folder; tick "Run whether

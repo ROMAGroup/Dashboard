@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Activity,
@@ -19,6 +19,7 @@ import {
   Target,
   Users,
   UsersRound,
+  WifiOff,
   X,
 } from "lucide-react";
 import { api, clearCache } from "../api";
@@ -27,6 +28,20 @@ import { CREATE_ORDER, KINDS } from "../lib/kinds";
 import { Avatar, Button, Dot, IconButton, Menu, MenuItem } from "./ui";
 import { EntryPanel } from "./EntryPanel";
 import { Palette } from "./Palette";
+import { useOnline, useRefreshOnReturn } from "../lib/pwa";
+
+/** "g" then one of these keys jumps to a page, like in many web apps. */
+export const GO_KEYS: Record<string, { to: string; label: string }> = {
+  o: { to: "/", label: "Overview" },
+  t: { to: "/timeline", label: "Timeline" },
+  c: { to: "/calendar", label: "Calendar" },
+  n: { to: "/notes", label: "Notes" },
+  m: { to: "/meetings", label: "Meetings" },
+  g: { to: "/goals", label: "Goals" },
+  r: { to: "/monitors", label: "Monitors" },
+  h: { to: "/history", label: "History" },
+  s: { to: "/settings", label: "Settings" },
+};
 
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
@@ -51,6 +66,9 @@ export function Shell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const panelOpen = params.has("e") || params.has("new");
+  const online = useOnline();
+  const goPending = useRef(0);
+  useRefreshOnReturn();
 
   useEffect(() => setNavOpen(false), [location.pathname]);
 
@@ -62,7 +80,20 @@ export function Shell({ children }: { children: ReactNode }) {
         e.preventDefault();
         setPaletteOpen((o) => !o);
       } else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (e.key === "/") {
+        const key = e.key.toLowerCase();
+        if (goPending.current && Date.now() - goPending.current < 1200 && GO_KEYS[key]) {
+          e.preventDefault();
+          goPending.current = 0;
+          navigate(GO_KEYS[key].to);
+          return;
+        }
+        goPending.current = 0;
+        if (key === "g" && !e.shiftKey) {
+          goPending.current = Date.now();
+        } else if (e.key === "?") {
+          e.preventDefault();
+          navigate("/help/more");
+        } else if (e.key === "/") {
           e.preventDefault();
           setPaletteOpen(true);
         } else if (e.key === "n" && can("entries.create")) {
@@ -73,7 +104,7 @@ export function Shell({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [openNew, can]);
+  }, [openNew, can, navigate]);
 
   const lensTeam = team(lens);
   const myTeams = teams.filter((t) => me.teams.some((m) => m.team_id === t.id));
@@ -197,7 +228,6 @@ export function Shell({ children }: { children: ReactNode }) {
 
       <div className="main-col">
         <header className="topbar">
-          <IconButton icon={MenuIcon} label="Open navigation" className="only-mobile" onClick={() => setNavOpen(true)} />
           <button className="search-trigger" onClick={() => setPaletteOpen(true)}>
             <Search size={16} aria-hidden />
             <span>Search or jump to…</span>
@@ -217,13 +247,74 @@ export function Shell({ children }: { children: ReactNode }) {
             </Button>
           </div>
         )}
+        {!online && (
+          <div className="offline-bar" role="status">
+            <WifiOff size={16} aria-hidden />
+            <span>You're offline. You can read what's already open; changes will fail until you reconnect.</span>
+          </div>
+        )}
         <main id="main" className="main" tabIndex={-1}>
           {children}
         </main>
       </div>
+      <TabBar onSearch={() => setPaletteOpen(true)} onMenu={() => setNavOpen(true)} />
       {panelOpen && <EntryPanel />}
       {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} />}
     </div>
+  );
+}
+
+/** Phone-only bar along the bottom edge, where thumbs reach. */
+function TabBar({ onSearch, onMenu }: { onSearch: () => void; onMenu: () => void }) {
+  const { can, openNew, lens } = useApp();
+  return (
+    <nav className="tabbar only-mobile" aria-label="Quick navigation">
+      <NavLink to="/" end className="tab">
+        <LayoutDashboard size={20} aria-hidden />
+        <span>Overview</span>
+      </NavLink>
+      <NavLink to="/calendar" className="tab">
+        <CalendarRange size={20} aria-hidden />
+        <span>Calendar</span>
+      </NavLink>
+      {can("entries.create") && (
+        <Menu
+          align="center"
+          side="above"
+          trigger={({ toggle, open, id }) => (
+            <button className="tab tab-new" onClick={toggle} aria-expanded={open} aria-controls={id} aria-haspopup="menu">
+              <span className="tab-new-mark">
+                <Plus size={20} aria-hidden />
+              </span>
+              <span>New</span>
+            </button>
+          )}
+        >
+          {(close) =>
+            CREATE_ORDER.map((k) => (
+              <MenuItem
+                key={k}
+                icon={KINDS[k].icon}
+                onSelect={() => {
+                  close();
+                  openNew(k, lens ? { team_id: String(lens) } : {});
+                }}
+              >
+                {KINDS[k].label}
+              </MenuItem>
+            ))
+          }
+        </Menu>
+      )}
+      <button className="tab" onClick={onSearch}>
+        <Search size={20} aria-hidden />
+        <span>Search</span>
+      </button>
+      <button className="tab" onClick={onMenu}>
+        <MenuIcon size={20} aria-hidden />
+        <span>More</span>
+      </button>
+    </nav>
   );
 }
 

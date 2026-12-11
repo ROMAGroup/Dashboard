@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { NavLink, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
-import { Copy, Download, KeyRound, Link2, Plus, RefreshCw, Trash2, UserPlus } from "lucide-react";
+import { Copy, Download, EllipsisVertical, KeyRound, Link2, Plus, RefreshCw, Trash2, UserPlus } from "lucide-react";
 import { api, clearCache, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { timeAgo } from "../lib/dates";
 import { readTheme, saveTheme, type ThemePref } from "../lib/theme";
+import { isStandalone, platform, useInstallPrompt } from "../lib/pwa";
 import type { FieldDef, FieldType, GoogleStatus, InfoType, Permission, PermissionDef, RoleDef, User } from "../types";
 import { Segmented } from "../components/inputs";
 import { PageHeader, Section } from "../components/Page";
@@ -40,6 +41,60 @@ export function Settings() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** How to put the Dashboard on a home screen or in an app window. */
+export function InstallApp() {
+  const { available, install } = useInstallPrompt();
+  const installed = isStandalone();
+  const where = platform();
+  return (
+    <Section title="Install the app">
+      {installed ? (
+        <p className="muted">You're using the installed app. It updates itself whenever the Dashboard does.</p>
+      ) : (
+        <div className="stack install-app">
+          <p className="muted">
+            Put the Dashboard on your home screen or dock so it opens in its own window, like any other app. No app store needed, and it updates
+            itself.
+          </p>
+          {available && (
+            <div>
+              <Button icon={Download} onClick={() => install().then((ok) => ok && toast("Installed"))}>
+                Install the app
+              </Button>
+            </div>
+          )}
+          {where === "ios" && (
+            <ol className="install-steps">
+              <li>Open this page in <strong>Safari</strong>.</li>
+              <li>
+                Tap the <strong>Share</strong> button (the square with an arrow).
+              </li>
+              <li>
+                Choose <strong>Add to Home Screen</strong>, then <strong>Add</strong>.
+              </li>
+              <li>Open the Dashboard from your home screen and sign in once.</li>
+            </ol>
+          )}
+          {where === "android" && !available && (
+            <ol className="install-steps">
+              <li>Open this page in <strong>Chrome</strong>.</li>
+              <li>
+                Tap the <strong>menu</strong> button (<EllipsisVertical size={15} aria-label="three dots" className="inline-icon" />), then <strong>Add to Home screen</strong> or <strong>Install app</strong>.
+              </li>
+            </ol>
+          )}
+          {where === "desktop" && !available && (
+            <p className="muted">
+              In Chrome or Edge, use the install button at the right end of the address bar. On an iPhone, open
+              this page in Safari to see how.
+            </p>
+          )}
+        </div>
+      )}
+    </Section>
   );
 }
 
@@ -103,6 +158,7 @@ function Account() {
           ]}
         />
       </Section>
+      <InstallApp />
       <Section title="Password">
         <form
           className="stack"

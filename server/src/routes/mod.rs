@@ -66,6 +66,7 @@ pub fn api() -> Router<AppState> {
                 .put(entries::update)
                 .delete(entries::archive),
         )
+        .route("/entries/{id}/calendar.ics", get(calendar::entry_ics))
         .route("/entries/{id}/restore", post(entries::restore))
         .route("/entries/{id}/purge", post(entries::purge))
         .route("/entries/{id}/readings", post(entries::add_reading))

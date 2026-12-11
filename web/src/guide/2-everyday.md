@@ -14,6 +14,14 @@ The things most people use most days.
 | **Monitor** | A number to keep an eye on. See [Goals and numbers](3-goals-and-numbers.md). |
 | **Info** | Lists of things with the same details, like tools and licences or contacts. |
 
+## What changed while you were away
+
+When other people have added or changed things since you last looked, the overview lists them at the top under **Since your last visit**. Click one to open it. When you've caught up, click **Mark as seen** and the list clears until something new happens.
+
+![What changed since your last visit](../../public/guide/since-visit.png)
+
+Each device remembers this on its own, so your phone and your computer keep separate track.
+
 ## Find anything fast
 
 Click the search box at the top, or press **Ctrl K** (**Cmd K** on a Mac) or **/**. Start typing and pick a result with the arrow keys and **Enter**.
@@ -46,6 +54,8 @@ Tags (like `#art` or `#playtest`) are how things reach the right people. Teams f
 
 From an open item's **...** menu you can:
 
+- **Copy link** or **Share** it with someone (Share shows on phones).
+- **Add to my calendar** for meetings, events, milestones and goal deadlines. It downloads the item for your own calendar app; on a phone it offers to add it straight away.
 - **Pin to overview** so everyone sees it on the home page.
 - **Archive** it when it's no longer useful. Archived things are hidden, not lost, and can be brought back.
 
