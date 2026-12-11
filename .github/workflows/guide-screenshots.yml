@@ -30,12 +30,12 @@ jobs:
   shots:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: server
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -61,11 +61,17 @@ jobs:
           git commit -m "Update usage guide screenshots" -m "Taken by the Guide screenshots workflow from ${GITHUB_SHA}."
           git push --force origin "$BRANCH"
           open="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')"
-          if [ -z "$open" ]; then
-            gh pr create --head "$BRANCH" --base main --label "guide not needed" \
-              --title "Update usage guide screenshots" \
-              --body "Retaken automatically from demo data after ${GITHUB_SHA}. Look over the pictures, then squash and merge." \
-              || gh pr create --head "$BRANCH" --base main \
-                   --title "Update usage guide screenshots" \
-                   --body "Retaken automatically from demo data after ${GITHUB_SHA}. Look over the pictures, then squash and merge."
+          if [ -n "$open" ]; then
+            echo "Updated pull request #$open."
+            exit 0
           fi
+          body="Retaken automatically from demo data after ${GITHUB_SHA}. Look over the pictures, then squash and merge."
+          if gh pr create --head "$BRANCH" --base main --label "guide not needed" \
+               --title "Update usage guide screenshots" --body "$body"; then
+            exit 0
+          fi
+          # Creating PRs from Actions is off in this repo's settings. The new
+          # pictures are pushed; say where instead of failing main's checks.
+          url="https://github.com/${GITHUB_REPOSITORY}/compare/main...${BRANCH}?expand=1"
+          echo "::warning::New guide screenshots are on branch $BRANCH, but Actions may not open pull requests here. Open one by hand: $url (or turn on Settings > Actions > General > Allow GitHub Actions to create and approve pull requests)."
+          echo "New guide screenshots: [open a pull request]($url)" >> "$GITHUB_STEP_SUMMARY"
