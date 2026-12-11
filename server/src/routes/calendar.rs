@@ -14,7 +14,7 @@ use crate::auth::{CurrentUser, load_user};
 use crate::crypto;
 use crate::db::now;
 use crate::error::AppResult;
-use crate::routes::entries::{ListQuery, query_entries};
+use crate::routes::entries::{ListQuery, load_entry, query_entries};
 
 fn feed_url(state: &AppState, token: &str) -> String {
     format!("{}/feed/{token}.ics", state.config.public_origin)
@@ -75,16 +75,61 @@ pub async fn delete_feed(
         .await
 }
 
+fn host(state: &AppState) -> String {
+    url::Url::parse(&state.config.public_origin)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| "dashboard".into())
+}
+
+/// One dated entry as an .ics file, for "Add to my calendar". Opening it on a
+/// phone offers to add it to the phone's calendar. Same access rules as
+/// reading the entry; undated or hidden entries are 404.
+pub async fn entry_ics(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Response> {
+    let name = format!("{} Dashboard", state.config.studio_name);
+    let host = host(&state);
+    let body = state
+        .db
+        .call(move |conn| {
+            let e = load_entry(conn, &user, id)?;
+            if e.date_start.is_none() && e.date_end.is_none() {
+                return Ok(None);
+            }
+            Ok(Some(crate::ics::calendar(
+                &name,
+                &host,
+                std::slice::from_ref(&e),
+                &now(),
+            )))
+        })
+        .await?;
+    Ok(match body {
+        Some(b) => (
+            [
+                (header::CONTENT_TYPE, "text/calendar; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"dashboard-entry.ics\"",
+                ),
+            ],
+            b,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    })
+}
+
 pub async fn feed(State(state): State<AppState>, Path(file): Path<String>) -> AppResult<Response> {
     let Some(token) = file.strip_suffix(".ics") else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let hash = crypto::hash_token(token);
     let name = format!("{} Dashboard", state.config.studio_name);
-    let host = url::Url::parse(&state.config.public_origin)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_else(|| "dashboard".into());
+    let host = host(&state);
     let body = state
         .db
         .call(move |conn| {

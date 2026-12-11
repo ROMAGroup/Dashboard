@@ -3,6 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import {
   Archive,
   ArchiveRestore,
+  CalendarPlus,
+  Share2,
   ExternalLink,
   Link2,
   Lock,
@@ -156,8 +158,19 @@ function EntryView({ id, editing, setEditing }: { id: number; editing: boolean; 
       </div>
     );
 
+  const link = `${window.location.origin}${window.location.pathname}?e=${e.id}`;
+  const canShare = typeof navigator.share === "function";
+  const share = async () => {
+    try {
+      await navigator.share({ title: e.title, url: link });
+    } catch {
+      /* closed the share sheet */
+    }
+  };
+  const dated = Boolean(e.date_start || e.date_end) && ["meeting", "event", "milestone", "goal"].includes(e.kind);
+
   const copyLink = async () => {
-    const url = `${window.location.origin}${window.location.pathname}?e=${e.id}`;
+    const url = link;
     try {
       await navigator.clipboard.writeText(url);
       toast("Link copied");
@@ -193,6 +206,29 @@ function EntryView({ id, editing, setEditing }: { id: number; editing: boolean; 
               >
                 Copy link
               </MenuItem>
+              {canShare && (
+                <MenuItem
+                  icon={Share2}
+                  onSelect={() => {
+                    close();
+                    share();
+                  }}
+                >
+                  Share…
+                </MenuItem>
+              )}
+              {dated && (
+                <MenuItem
+                  icon={CalendarPlus}
+                  hint="Download it for your own calendar app"
+                  onSelect={() => {
+                    close();
+                    window.location.href = `/api/entries/${e.id}/calendar.ics`;
+                  }}
+                >
+                  Add to my calendar
+                </MenuItem>
+              )}
               {e.can_edit && e.kind !== "monitor" && (
                 <MenuItem
                   icon={e.pinned ? PinOff : Pin}

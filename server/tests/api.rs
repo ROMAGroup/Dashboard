@@ -779,6 +779,75 @@ async fn calendar_feed_is_private_and_revocable() {
 }
 
 #[tokio::test]
+async fn one_entry_downloads_as_ics_with_the_same_access_rules() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut sol = invite(&mut a, "member", "Sol", "sol@studio.example").await;
+    let team = a
+        .post("/api/teams", json!({ "name": "Art", "kind": "team" }))
+        .await
+        .body["id"]
+        .as_i64()
+        .unwrap();
+    let dated = a
+        .post("/api/entries", json!({ "kind": "meeting", "title": "Art review", "date_start": "2026-03-14T14:30:00Z", "date_end": "2026-03-14T15:00:00Z" }))
+        .await
+        .body["id"]
+        .as_i64()
+        .unwrap();
+    let undated = a
+        .post(
+            "/api/entries",
+            json!({ "kind": "note", "title": "No date" }),
+        )
+        .await
+        .body["id"]
+        .as_i64()
+        .unwrap();
+    let hidden = a
+        .post("/api/entries", json!({ "kind": "event", "title": "Team only", "all_day": true, "date_start": "2026-03-20", "visibility": "team", "team_id": team }))
+        .await;
+    assert_eq!(hidden.status, StatusCode::OK, "{}", hidden.text);
+    let hidden = hidden.body["id"].as_i64().unwrap();
+
+    let r = sol.get(&format!("/api/entries/{dated}/calendar.ics")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.text.contains("SUMMARY:Art review") && r.text.contains("DTSTART:20260314T143000Z"));
+    assert!(
+        r.headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+    assert_eq!(
+        sol.get(&format!("/api/entries/{undated}/calendar.ics"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    // Not in the team: same answer as a missing entry.
+    assert_eq!(
+        sol.get(&format!("/api/entries/{hidden}/calendar.ics"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        a.get(&format!("/api/entries/{hidden}/calendar.ics"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        Client::new(&app)
+            .get(&format!("/api/entries/{dated}/calendar.ics"))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn export_leaves_out_secrets() {
     let app = app();
     let mut a = admin(&app).await;

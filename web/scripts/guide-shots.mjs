@@ -9,7 +9,7 @@ import { mkdir } from "node:fs/promises";
 import { chromium, devices } from "playwright";
 
 const BASE = process.env.GUIDE_URL ?? "http://localhost:8080";
-const OUT = new URL("../public/guide/", import.meta.url).pathname;
+const OUT = new URL("../public/guide/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 const only = process.argv.slice(2);
 
 const wait = (p) => p.waitForLoadState("networkidle").then(() => p.waitForTimeout(250));
@@ -84,7 +84,31 @@ const SHOTS = [
     },
   },
   { name: "health-settings", run: (p) => go(p, "/projects/engine/settings") },
+  {
+    name: "since-visit",
+    run: async (p) => {
+      // Pretend the last visit was before the demo data's newest changes.
+      await go(p, "/");
+      await p.evaluate(async () => {
+        const me = await (await fetch("/api/auth/me")).json();
+        const acts = await (await fetch("/api/activity?limit=50")).json();
+        localStorage.setItem(`roma.seen.${me.id}`, String(acts[Math.min(5, acts.length - 1)]?.id ?? 0));
+      });
+      await go(p, "/");
+    },
+    after: (p) => p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("roma.seen.")).forEach((k) => localStorage.removeItem(k))),
+    clip: { x: 248, y: 56, width: 620, height: 400 },
+  },
   { name: "phone-overview", phone: true, run: (p) => go(p, "/") },
+  {
+    name: "phone-install",
+    phone: true,
+    run: async (p) => {
+      await go(p, "/settings");
+      await p.getByRole("heading", { name: "Install the app" }).evaluate((h) => h.closest("section").scrollIntoView({ block: "center" }));
+      await p.waitForTimeout(250);
+    },
+  },
 ];
 
 async function signIn(p) {
@@ -97,7 +121,11 @@ async function signIn(p) {
 }
 
 await mkdir(OUT, { recursive: true });
-const browser = await chromium.launch();
+// Playwright's own Chromium (CI), else an installed Edge or Chrome (Windows laptops).
+const browser = await chromium
+  .launch()
+  .catch(() => chromium.launch({ channel: "msedge" }))
+  .catch(() => chromium.launch({ channel: "chrome" }));
 const problems = [];
 for (const scheme of ["light"]) {
   for (const phone of [false, true]) {
@@ -115,6 +143,7 @@ for (const scheme of ["light"]) {
       await s.run(p);
       const path = `${OUT}${s.name}${scheme === "dark" ? ".dark" : ""}.png`;
       await p.screenshot({ path, clip: s.clip, animations: "disabled", caret: "hide" });
+      if (s.after) await s.after(p);
       console.log("wrote", path.replace(OUT, "web/public/guide/"));
     }
     await ctx.close();

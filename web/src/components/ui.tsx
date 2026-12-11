@@ -259,10 +259,13 @@ export function Menu({
   trigger,
   children,
   align = "start",
+  side = "below",
 }: {
   trigger: (props: { open: boolean; toggle: () => void; id: string }) => ReactNode;
   children: (close: () => void) => ReactNode;
-  align?: "start" | "end";
+  align?: "start" | "end" | "center";
+  /** "above" for triggers at the bottom of the screen, like the phone tab bar. */
+  side?: "below" | "above";
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -296,7 +299,7 @@ export function Menu({
     <div className="menu-wrap" ref={ref} onKeyDown={onKeyDown}>
       {trigger({ open, toggle: () => setOpen((o) => !o), id })}
       {open && (
-        <div className={`menu align-${align}`} role="menu" id={id}>
+        <div className={`menu align-${align} side-${side}`} role="menu" id={id}>
           {children(() => setOpen(false))}
         </div>
       )}

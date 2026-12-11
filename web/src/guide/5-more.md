@@ -10,6 +10,10 @@ Once the basics feel easy.
 | **Ctrl K** / **Cmd K** or **/** | Search and jump anywhere |
 | **Esc** | Close the panel or a menu |
 | **Ctrl Enter** / **Cmd Enter** | Send the comment you are writing |
+| **G** then **O** | Go to the overview |
+| **G** then **T**, **C**, **N**, **M**, **G**, **R** or **H** | Go to Timeline, Calendar, Notes, Meetings, Goals, Monitors or History |
+| **G** then **S** | Go to Settings |
+| **?** | Open this page |
 
 ## History
 
@@ -25,9 +29,30 @@ Under **Settings > Calendar** you can make a private link that shows the studio'
 
 ## On your phone
 
-The Dashboard works in your phone's browser. The menu is behind the button at the top left.
+The Dashboard works in your phone's browser, and the bar along the bottom gets you to the overview, the calendar, **New**, search and the full menu with one thumb.
 
 ![The Dashboard on a phone](../../public/guide/phone-overview.png)
+
+## Install it as an app
+
+You can put the Dashboard on your home screen so it opens full screen, like any other app. There's nothing to download from an app store, and it updates itself.
+
+**On an iPhone or iPad**
+
+1. Open the Dashboard in **Safari**.
+2. Tap the **Share** button (the square with an arrow).
+3. Choose **Add to Home Screen**, then **Add**.
+4. Open it from your home screen and sign in once. The app keeps its own sign-in, separate from Safari.
+
+**On Android**: open it in Chrome, tap the menu, then **Install app** or **Add to Home screen**.
+
+**On a computer**: in Chrome or Edge, click the install button at the right end of the address bar. The Dashboard then opens in its own window and from your dock or Start menu.
+
+**Settings > Your account > Install the app** shows the steps for the device you're on.
+
+![Installing on an iPhone](../../public/guide/phone-install.png)
+
+If you lose your connection, the app still opens and shows a note at the top. Anything you change won't save until you're back online. When you come back to the app after a while, it fetches the latest on its own.
 
 ## Light or dark
 

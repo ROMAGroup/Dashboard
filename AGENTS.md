@@ -79,6 +79,10 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
   project reads go through `Viewer` + `can_view`; private projects 404.
 - **History is append-only.** Write through `activity::log`; never update or
   delete activity rows except the purge redaction that already exists.
+- **The installed app never stores studio data.** `web/public/sw.js` only
+  caches the app's own files; `/api`, `/feed` and `/v1` always go to the
+  network, so nothing private stays on a phone. Keep it that way. Icons come
+  from `web/public/icons/app-icon.svg` via `node scripts/make-icons.mjs`.
 - **The CSP stays strict** (`script-src 'self'`, no inline scripts or styles in
   HTML). Do not loosen it to make a library work; pick another library.
 - **Stack choice:** Rust server per the Handbook; TypeScript + React for the UI,

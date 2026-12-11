@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { CalendarCheck, CircleGauge, Pin, Target } from "lucide-react";
+import { Check, CalendarCheck, CircleGauge, Pin, Target } from "lucide-react";
 import { useQuery } from "../api";
 import { useApp } from "../context";
 import { addDays, dayKey, entryWhen, fmt, occursOn, relativeDay, startOfDay } from "../lib/dates";
@@ -9,6 +10,7 @@ import { PageHeader, Section } from "../components/Page";
 import { Button, Empty, Skeleton, TrendChart } from "../components/ui";
 import { ActivityList } from "./History";
 import { fmtNum } from "../components/EntryPanel";
+import { readSeen, saveSeen, unseen } from "../lib/seen";
 
 function greeting(d = new Date()) {
   const h = d.getHours();
@@ -32,6 +34,23 @@ export function Overview({ teamId }: { teamId?: number }) {
   const monitors = useQuery<Entry[]>(scope("/entries?kind=monitor&sort=title"));
   const pinned = useQuery<Entry[]>(scope("/entries?pinned=true&limit=8"));
   const activity = useQuery<Activity[]>(scope("/activity?limit=10"));
+  // Only the main overview tracks what you've seen; team pages don't.
+  const latest = useQuery<Activity[]>(teamId ? null : "/activity?limit=50");
+  const [seenId, setSeenId] = useState(() => readSeen(me.id));
+  const newest = latest.data?.[0]?.id;
+  useEffect(() => {
+    // First visit on this device: start from now rather than listing everything.
+    if (seenId === null && newest !== undefined) {
+      saveSeen(me.id, newest);
+      setSeenId(newest);
+    }
+  }, [seenId, newest, me.id]);
+  const fresh = unseen(latest.data ?? [], seenId, me.id);
+  const markSeen = () => {
+    if (newest === undefined) return;
+    saveSeen(me.id, newest);
+    setSeenId(newest);
+  };
 
   // Group dated entries into days, today first. Goals appear on their due day.
   const days: { day: Date; items: Entry[] }[] = [];
@@ -52,6 +71,7 @@ export function Overview({ teamId }: { teamId?: number }) {
   const summary: string[] = [];
   if (upcoming.data) summary.push(thisWeek === 0 ? "Nothing scheduled this week" : `${thisWeek} thing${thisWeek === 1 ? "" : "s"} on the calendar this week`);
   if (atRiskGoals.length) summary.push(`${atRiskGoals.length} goal${atRiskGoals.length === 1 ? "" : "s"} need${atRiskGoals.length === 1 ? "s" : ""} attention`);
+  if (fresh.length) summary.push(`${fresh.length === 50 ? "50+" : fresh.length} change${fresh.length === 1 ? "" : "s"} since your last visit`);
   if (warnMonitors.length) summary.push(`${warnMonitors.length} monitor${warnMonitors.length === 1 ? " is" : "s are"} out of range`);
 
   return (
@@ -70,6 +90,24 @@ export function Overview({ teamId }: { teamId?: number }) {
 
       <div className="overview-grid">
         <div className="col-main">
+          {fresh.length > 0 && (
+            <Section
+              title="Since your last visit"
+              className="since-visit"
+              action={
+                <Button size="sm" variant="ghost" icon={Check} onClick={markSeen}>
+                  Mark as seen
+                </Button>
+              }
+            >
+              <ActivityList items={fresh.slice(0, 8)} compact />
+              {fresh.length > 8 && (
+                <Link className="section-link more-link" to="/history">
+                  {fresh.length - 8} more in History
+                </Link>
+              )}
+            </Section>
+          )}
           <Section title="Coming up" action={<Link className="section-link" to="/calendar">Calendar</Link>}>
             {upcoming.loading && !upcoming.data ? (
               <Skeleton rows={4} />
