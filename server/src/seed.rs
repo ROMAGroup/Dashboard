@@ -213,6 +213,66 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
         "INSERT INTO votes (motion_id, user_id, choice, at) VALUES (2, 4, 'yes', ?1)",
         [ago(1)],
     )?;
+    // Regulations: R-1 amended once, R-2 as adopted. Each change came from
+    // a passed motion.
+    let crunch1 = "Nobody works more than **45 hours** in a week.\n\nOvertime is never expected and never counted for or against anyone.";
+    let crunch2 = "Nobody works more than **40 hours** in a week.\n\nOvertime is never expected and never counted for or against anyone. Anyone may call a rest day before a milestone.";
+    let assets = "Only use art, sound and fonts the studio has a written licence for.\n\nKeep the licence next to the file in the asset library.";
+    tx.execute(
+        "INSERT INTO regulations (id, number, title, adopted_at) VALUES
+           (1, 1, 'Crunch limit', ?1), (2, 2, 'Licensed assets', ?2)",
+        params![ago(117), ago(87)],
+    )?;
+    for (id, title, kind, rid, rtitle, rtext, base, days) in [
+        (
+            3,
+            "Adopt a crunch limit",
+            "adopt",
+            None,
+            "Crunch limit",
+            crunch1,
+            None,
+            120,
+        ),
+        (
+            4,
+            "Licensed assets only",
+            "adopt",
+            None,
+            "Licensed assets",
+            assets,
+            None,
+            90,
+        ),
+        (
+            5,
+            "Lower the crunch limit to 40 hours",
+            "amend",
+            Some(1),
+            "Crunch limit",
+            crunch2,
+            Some(1),
+            20,
+        ),
+    ] {
+        tx.execute(
+            "INSERT INTO motions (id, body_id, title, kind, proposer_id, status, created_at, opened_at, closes_at,
+               decided_at, quorum_pct, threshold_pct, electorate, yes, no, abstain, outcome,
+               regulation_id, reg_title, reg_text, reg_base_version)
+             VALUES (?1, 1, ?2, ?3, 1, 'passed', ?4, ?4, ?5, ?5, 50, 67, '[1,4]', 2, 0, 0,
+               'Passed (2 yes, 0 no, 0 abstained; needed two thirds yes).', ?6, ?7, ?8, ?9)",
+            params![id, title, kind, ago(days), ago(days - 3), rid, rtitle, rtext, base],
+        )?;
+        tx.execute(
+            "INSERT INTO votes (motion_id, user_id, choice, at) VALUES (?1, 1, 'yes', ?2), (?1, 4, 'yes', ?2)",
+            params![id, ago(days - 1)],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO regulation_versions (regulation_id, version, title, text, motion_id, effective_at) VALUES
+           (1, 1, 'Crunch limit', ?1, 3, ?4), (2, 1, 'Licensed assets', ?2, 4, ?5), (1, 2, 'Crunch limit', ?3, 5, ?6)",
+        params![crunch1, assets, crunch2, ago(117), ago(87), ago(17)],
+    )?;
 
     let team = |name: &str, kind: &str, desc: &str, color: &str, tags: Value| -> AppResult<i64> {
         tx.execute(

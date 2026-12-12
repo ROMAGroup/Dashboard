@@ -1734,6 +1734,148 @@ async fn bodies_vote_on_motions_that_change_their_own_seats() {
 }
 
 #[tokio::test]
+async fn regulations_change_only_by_passed_motions_and_keep_every_version() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut kit = invite(&mut a, "member", "Kit", "kit@studio.example").await;
+    let kit_id = me(&mut kit).await["id"].as_i64().unwrap();
+    let mut remy = invite(&mut a, "viewer", "Remy", "remy@studio.example").await;
+    let body = id_of(
+        &a.post("/api/bodies", json!({ "name": "Board", "kind": "board" }))
+            .await,
+    );
+    let r = a
+        .post(
+            "/api/positions",
+            json!({ "name": "Board member", "seats": 3, "body_id": body }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    for uid in [admin_id, jun_id, kit_id] {
+        let r = a
+            .post(
+                "/api/positions/board-member/terms",
+                json!({ "user_id": uid }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+    let regs = |r: &Res| r.body["regulations"].as_array().unwrap().clone();
+
+    // Bad adoption motions are refused; members-only ones too.
+    for bad in [
+        json!({ "body_id": body, "title": "Adopt", "kind": "adopt", "reg_title": "Crunch limit" }),
+        json!({ "body_id": body, "title": "Adopt", "kind": "adopt", "reg_text": "No crunch." }),
+        json!({ "body_id": body, "title": "Adopt", "kind": "adopt", "reg_title": "C",
+                "reg_text": "x", "visibility": "body" }),
+        json!({ "body_id": body, "title": "Amend", "kind": "amend", "regulation_id": 99,
+                "reg_text": "x" }),
+    ] {
+        assert_eq!(
+            jun.post("/api/motions", bad.clone()).await.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+
+    // Adopting needs two thirds: 1 yes, 1 no, 1 abstain fails.
+    let adopt = json!({ "body_id": body, "title": "Adopt a crunch limit", "kind": "adopt",
+        "reg_title": "Crunch limit", "reg_text": "Nobody works more than 45 hours a week.",
+        "open": true });
+    let m1 = id_of(&jun.post("/api/motions", adopt.clone()).await);
+    assert_eq!(motion(&mut jun, m1).await.unwrap()["threshold_pct"], 67);
+    assert_eq!(vote(&mut a, m1, "yes").await, StatusCode::OK);
+    assert_eq!(vote(&mut jun, m1, "no").await, StatusCode::OK);
+    assert_eq!(vote(&mut kit, m1, "abstain").await, StatusCode::OK);
+    assert_eq!(motion(&mut jun, m1).await.unwrap()["status"], "failed");
+    assert!(regs(&remy.get("/api/regulations").await).is_empty());
+
+    // 2 yes, 1 no passes and adopts R-1, version 1.
+    let m2 = id_of(&jun.post("/api/motions", adopt).await);
+    assert_eq!(vote(&mut a, m2, "yes").await, StatusCode::OK);
+    assert_eq!(vote(&mut jun, m2, "yes").await, StatusCode::OK);
+    assert_eq!(vote(&mut kit, m2, "no").await, StatusCode::OK);
+    assert_eq!(motion(&mut jun, m2).await.unwrap()["status"], "passed");
+    let r = remy.get("/api/regulations").await;
+    assert_eq!(r.status, StatusCode::OK, "everyone reads them");
+    let list = regs(&r);
+    assert_eq!(list.len(), 1);
+    let r1 = list[0]["id"].as_i64().unwrap();
+    assert_eq!(list[0]["number"], 1);
+    assert_eq!(list[0]["status"], "in_force");
+    assert_eq!(list[0]["versions"][0]["version"], 1);
+    assert_eq!(list[0]["versions"][0]["motion_id"], m2);
+
+    // Nothing edits a regulation directly.
+    assert_eq!(
+        a.put(&format!("/api/regulations/{r1}"), json!({ "text": "x" }))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        a.put("/api/regulations", json!({ "text": "x" }))
+            .await
+            .status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+
+    // Two amendments written against version 1: the first to pass wins, the
+    // second can't overwrite it.
+    let amend = |text: &str| {
+        json!({ "body_id": body, "title": format!("Amend R-1: {text}"), "kind": "amend",
+                "regulation_id": r1, "reg_text": text, "open": true })
+    };
+    let m3 = id_of(&jun.post("/api/motions", amend("At most 40 hours.")).await);
+    let m4 = id_of(&kit.post("/api/motions", amend("At most 50 hours.")).await);
+    assert_eq!(motion(&mut jun, m3).await.unwrap()["reg_base_version"], 1);
+    for c in [&mut a, &mut jun, &mut kit] {
+        assert_eq!(vote(c, m3, "yes").await, StatusCode::OK);
+    }
+    for c in [&mut a, &mut jun, &mut kit] {
+        assert_eq!(vote(c, m4, "yes").await, StatusCode::OK);
+    }
+    let m = motion(&mut jun, m4).await.unwrap();
+    assert_eq!(m["status"], "failed", "{m}");
+    assert!(m["outcome"].as_str().unwrap().contains("version 2"), "{m}");
+    let list = regs(&remy.get("/api/regulations").await);
+    assert_eq!(list[0]["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(list[0]["versions"][0]["text"], "At most 40 hours.");
+    assert_eq!(
+        list[0]["versions"][1]["text"],
+        "Nobody works more than 45 hours a week."
+    );
+
+    // Repeal keeps the rule and its versions, marked repealed.
+    let m5 = id_of(
+        &jun.post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "Repeal R-1", "kind": "repeal",
+                    "regulation_id": r1, "open": true }),
+        )
+        .await,
+    );
+    for c in [&mut a, &mut jun, &mut kit] {
+        assert_eq!(vote(c, m5, "yes").await, StatusCode::OK);
+    }
+    let list = regs(&remy.get("/api/regulations").await);
+    assert_eq!(list[0]["status"], "repealed");
+    assert_eq!(list[0]["repealed_by"], m5);
+    assert_eq!(list[0]["versions"].as_array().unwrap().len(), 2);
+    // A repealed rule can't be amended; a new one gets the next number.
+    assert_eq!(
+        jun.post("/api/motions", amend("Back again.")).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let hist = remy.get("/api/activity").await.text;
+    assert!(hist.contains("regulation.adopted") && hist.contains("R-1 Crunch limit"));
+    assert!(hist.contains("regulation.repealed"));
+}
+
+#[tokio::test]
 async fn only_someone_who_may_propose_there_opens_a_draft() {
     let app = app();
     let mut a = admin(&app).await;

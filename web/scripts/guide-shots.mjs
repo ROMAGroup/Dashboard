@@ -73,6 +73,17 @@ const SHOTS = [
   { name: "governance", run: (p) => go(p, "/governance") },
   // Only the first open motion, cut out of the page.
   { name: "governance-motion", run: (p) => go(p, "/governance"), element: "li.motion" },
+  {
+    name: "governance-regulation",
+    run: async (p) => {
+      await go(p, "/governance");
+      const reg = p.locator("li.regulation").first();
+      await reg.getByRole("button", { name: "Read" }).click();
+      await reg.locator("summary").click();
+      await p.waitForTimeout(200);
+    },
+    element: "li.regulation",
+  },
   { name: "settings-people", run: (p) => go(p, "/settings/people") },
   { name: "settings-roles", run: (p) => go(p, "/settings/roles") },
   { name: "settings-calendar", run: (p) => go(p, "/settings/integrations") },
