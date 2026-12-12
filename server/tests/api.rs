@@ -2105,3 +2105,53 @@ async fn a_voting_bodys_seats_cant_change_by_moving_positions() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 }
+
+#[tokio::test]
+async fn only_someone_who_may_propose_there_opens_a_draft() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut kit = invite(&mut a, "member", "Kit", "kit@studio.example").await;
+    let kit_id = me(&mut kit).await["id"].as_i64().unwrap();
+    let body = id_of(
+        &a.post("/api/bodies", json!({ "name": "Board", "kind": "board" }))
+            .await,
+    );
+    let seat = json!({ "name": "Board member", "seats": 3, "body_id": body });
+    assert_eq!(a.post("/api/positions", seat).await.status, StatusCode::OK);
+    let mut terms = vec![];
+    for uid in [jun_id, kit_id] {
+        let r = a
+            .post(
+                "/api/positions/board-member/terms",
+                json!({ "user_id": uid }),
+            )
+            .await;
+        terms.push(id_of(&r));
+    }
+    // Jun drafts a motion while on the board, then steps down.
+    let draft = id_of(
+        &jun.post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "Later", "kind": "general" }),
+        )
+        .await,
+    );
+    let r = jun
+        .post(
+            &format!("/api/positions/board-member/terms/{}/end", terms[0]),
+            json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    // No longer a member, and without governance.propose, Jun can't put
+    // it to the board's vote.
+    assert_eq!(
+        jun.post(&format!("/api/motions/{draft}/open"), json!({}))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(motion(&mut jun, draft).await.unwrap()["status"], "draft");
+}
