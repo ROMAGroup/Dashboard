@@ -54,9 +54,8 @@ fn fail(msg: &str) -> ! {
 }
 
 fn rand_key() -> [u8; 32] {
-    use rand::RngCore;
     let mut k = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut k);
+    dashboard_server::crypto::fill_random(&mut k);
     k
 }
 

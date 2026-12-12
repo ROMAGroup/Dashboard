@@ -18,6 +18,10 @@ updates:
     directories: ["/server", "/crates/health-report", "/crates/dashboard-report"]
     schedule:
       interval: weekly
+    ignore:
+      # rand is only a dev-dependency for RSA test keys; rsa 0.9 needs rand 0.8.
+      - dependency-name: rand
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       cargo-minor:
         update-types: ["minor", "patch"]

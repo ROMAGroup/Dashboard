@@ -6,18 +6,22 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rand::RngCore;
-use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, AppResult};
 
 pub const MIN_PASSWORD_LEN: usize = 12;
 
+/// Fills `buf` from the operating system's secure random source.
+pub fn fill_random(buf: &mut [u8]) {
+    // The OS source failing means the machine can't make secrets safely.
+    getrandom::fill(buf).expect("operating system random source failed");
+}
+
 /// 32 random bytes, URL-safe. Used for sessions, invites, feeds and OAuth state.
 pub fn random_token() -> String {
     let mut b = [0u8; 32];
-    OsRng.fill_bytes(&mut b);
+    fill_random(&mut b);
     URL_SAFE_NO_PAD.encode(b)
 }
 
@@ -25,7 +29,7 @@ pub fn random_token() -> String {
 pub fn setup_code() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut b = [0u8; 20];
-    OsRng.fill_bytes(&mut b);
+    fill_random(&mut b);
     let chars: Vec<char> = b
         .iter()
         .map(|x| ALPHABET[(*x as usize) % ALPHABET.len()] as char)
@@ -62,7 +66,10 @@ pub fn validate_password(pw: &str) -> AppResult<()> {
 }
 
 pub fn hash_password(pw: &str) -> AppResult<String> {
-    let salt = SaltString::generate(&mut OsRng);
+    let mut raw = [0u8; 16];
+    fill_random(&mut raw);
+    let salt =
+        SaltString::encode_b64(&raw).map_err(|e| AppError::internal(format!("salt: {e}")))?;
     Argon2::default()
         .hash_password(pw.as_bytes(), &salt)
         .map(|h| h.to_string())
@@ -90,7 +97,7 @@ pub fn burn_password_check(pw: &str) {
 pub fn encrypt(key: &[u8; 32], plaintext: &str) -> AppResult<String> {
     let cipher = XChaCha20Poly1305::new(key.into());
     let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
+    fill_random(&mut nonce);
     let ct = cipher
         .encrypt(XNonce::from_slice(&nonce), plaintext.as_bytes())
         .map_err(|_| AppError::internal("encrypt failed"))?;
