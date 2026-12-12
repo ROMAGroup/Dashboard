@@ -81,3 +81,18 @@ team's entries does not include them.
   entry lives in the URL (`?e=42`, `?new=goal`), so links and Back work.
 - One `EntryPanel` drawer shows, edits and creates every kind.
 - `Palette` (Ctrl/Cmd K) searches and runs commands.
+
+## Speed at studio scale
+Measured on three years of made-up studio data (10,000 entries, 20
+monitors with a reading every three hours: 175,000 readings, 150,000
+history rows), release build, Linux cloud container:
+- Every list that shows monitors fetched their latest readings with a
+  window over all readings: 107 ms per request, growing with age. Each
+  monitor's newest readings are now one indexed lookup: under 1 ms for 20
+  monitors. The overview went from about 130 ms per API call to about 13 ms.
+- One database connection serves all requests in turn (`db.rs`), so one
+  slow query delays every request queued behind it; that is what made the
+  overview's other calls slow too. Keep queries indexed. A pool of read
+  connections (WAL allows it) is the next step if that stops being enough.
+- A team's history scans rows without an index on `activity.team_id`
+  (about 15 ms at 150,000 rows when the team has little history).

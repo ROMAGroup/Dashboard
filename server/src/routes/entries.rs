@@ -155,26 +155,28 @@ fn hydrate(
         .collect();
     let mut readings: HashMap<i64, Vec<Reading>> = HashMap::new();
     if !monitor_ids.is_empty() {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT entry_id, id, value, note, at FROM (
-                SELECT *, ROW_NUMBER() OVER (PARTITION BY entry_id ORDER BY at DESC, id DESC) AS rn
-                FROM readings WHERE entry_id IN ({})
-             ) WHERE rn <= ?1 ORDER BY at ASC, id ASC",
-            id_list(&monitor_ids)
-        ))?;
-        for row in stmt.query_map([readings_limit as i64], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                Reading {
-                    id: r.get(1)?,
-                    value: r.get(2)?,
-                    note: r.get(3)?,
-                    at: r.get(4)?,
-                },
-            ))
-        })? {
-            let (id, rd) = row?;
-            readings.entry(id).or_default().push(rd);
+        // The newest `readings_limit` per monitor, one indexed lookup each
+        // (`readings_entry` is ordered by entry and time, so SQLite stops
+        // after the limit). A window over all of a monitor's readings read
+        // every reading ever logged: 107 ms per request at three years of
+        // readings every three hours, growing with age.
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, value, note, at FROM readings
+             WHERE entry_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2",
+        )?;
+        for id in monitor_ids {
+            let mut newest = stmt
+                .query_map(rusqlite::params![id, readings_limit as i64], |r| {
+                    Ok(Reading {
+                        id: r.get(0)?,
+                        value: r.get(1)?,
+                        note: r.get(2)?,
+                        at: r.get(3)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            newest.reverse();
+            readings.insert(id, newest);
         }
     }
     for e in entries.iter_mut() {
