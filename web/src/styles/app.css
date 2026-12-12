@@ -4155,6 +4155,8 @@ details[open] > summary.suite-head::after {
 
 .ballot-row + * {
   border-top: 1px solid var(--line);
+}
+
 /* Agents (agent scoreboard) */
 .agents-note {
   margin-top: var(--s-2);
