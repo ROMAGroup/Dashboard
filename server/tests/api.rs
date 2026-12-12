@@ -2221,3 +2221,76 @@ async fn an_amendment_written_against_an_old_version_is_refused() {
     );
     assert_eq!(reg["status"], "in_force");
 }
+
+/// Issue #44, reproduced: `governance.manage` can put a voting body under a
+/// new body directly, with no motion, and then rule over it from a body the
+/// same person seated themselves in. Asserts the stricter behaviour the
+/// issue suggests (once a body has opened a motion, its parent changes by
+/// motion only); ignored until the studio lead decides the policy.
+#[tokio::test]
+#[ignore = "issue #44: reparenting a voting body directly is a policy decision for the studio lead"]
+async fn issue_44_a_voting_body_cant_be_put_under_a_new_body_directly() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let board = id_of(
+        &a.post("/api/bodies", json!({ "name": "Board", "kind": "board" }))
+            .await,
+    );
+    let r = a
+        .post(
+            "/api/positions",
+            json!({ "name": "Board seat", "body_id": board }),
+        )
+        .await;
+    let key = r.body["key"].as_str().unwrap().to_string();
+    a.post(
+        &format!("/api/positions/{key}/terms"),
+        json!({ "user_id": admin_id }),
+    )
+    .await;
+    // The Board has voted: it is a working body.
+    let r = a
+        .post(
+            "/api/motions",
+            json!({ "body_id": board, "title": "Begin", "kind": "general", "open": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    // A new body that has never voted, so its seats can still be filled
+    // directly: the admin seats themselves.
+    let shadow = id_of(
+        &a.post(
+            "/api/bodies",
+            json!({ "name": "Shadow", "kind": "council" }),
+        )
+        .await,
+    );
+    let r = a
+        .post(
+            "/api/positions",
+            json!({ "name": "Shadow seat", "body_id": shadow }),
+        )
+        .await;
+    let key = r.body["key"].as_str().unwrap().to_string();
+    let r = a
+        .post(
+            &format!("/api/positions/{key}/terms"),
+            json!({ "user_id": admin_id }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    // Then the Board goes under it, with no motion.
+    let r = a
+        .put(
+            &format!("/api/bodies/{board}"),
+            json!({ "name": "Board", "kind": "board", "parent_id": shadow }),
+        )
+        .await;
+    assert_ne!(
+        r.status,
+        StatusCode::OK,
+        "a voting Board was put under a one-person body directly: {}",
+        r.text
+    );
+}
