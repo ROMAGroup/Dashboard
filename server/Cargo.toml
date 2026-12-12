@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 health-report = { path = "../crates/health-report" }
-argon2 = "0.5"
+argon2 = "0.6"
 axum = { version = "0.8", features = ["macros"] }
 base64 = "0.23"
 chacha20poly1305 = "0.10"
