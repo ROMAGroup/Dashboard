@@ -32,6 +32,7 @@ npm ci
 npm run check   # TypeScript, strict
 npm test        # vitest
 npm run build   # writes web/dist
+npm audit --audit-level=high   # CI fails on high-severity advisories
 ```
 Run it locally with fake data:
 ```sh
