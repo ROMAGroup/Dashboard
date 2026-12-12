@@ -1876,6 +1876,153 @@ async fn regulations_change_only_by_passed_motions_and_keep_every_version() {
 }
 
 #[tokio::test]
+async fn lower_bodies_follow_regulations_from_above_and_cannot_change_them() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let mut sol = invite(&mut a, "member", "Sol", "sol@studio.example").await;
+    let sol_id = me(&mut sol).await["id"].as_i64().unwrap();
+
+    // The Board on top, an art council under it with its own rule for
+    // regulations (a simple majority).
+    let board = id_of(
+        &a.post("/api/bodies", json!({ "name": "Board", "kind": "board" }))
+            .await,
+    );
+    let council = id_of(
+        &a.post(
+            "/api/bodies",
+            json!({ "name": "Art council", "kind": "council", "parent_id": board,
+                    "reg_threshold_pct": 50 }),
+        )
+        .await,
+    );
+    // No loops, no missing parents, no bad rules.
+    for bad in [
+        json!({ "name": "Board", "kind": "board", "parent_id": council }),
+        json!({ "name": "Board", "kind": "board", "parent_id": board }),
+    ] {
+        assert_eq!(
+            a.put(&format!("/api/bodies/{board}"), bad.clone())
+                .await
+                .status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    for bad in [
+        json!({ "name": "X", "kind": "committee", "parent_id": 999 }),
+        json!({ "name": "X", "kind": "committee", "reg_threshold_pct": 40 }),
+    ] {
+        assert_eq!(
+            a.post("/api/bodies", bad.clone()).await.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let bodies = a.get("/api/bodies").await.body;
+    let c = bodies["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == council)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (c["parent_id"].as_i64(), c["reg_threshold_pct"].as_i64()),
+        (Some(board), Some(50))
+    );
+
+    for (name, body, uid) in [
+        ("Board seat", board, admin_id),
+        ("Council seat", council, sol_id),
+    ] {
+        let r = a
+            .post("/api/positions", json!({ "name": name, "body_id": body }))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let key = r.body["key"].as_str().unwrap().to_string();
+        let r = a
+            .post(
+                &format!("/api/positions/{key}/terms"),
+                json!({ "user_id": uid }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+    let adopt = |body: i64, title: &str| {
+        json!({ "body_id": body, "title": format!("Adopt {title}"), "kind": "adopt",
+                "reg_title": title, "reg_text": format!("{title}."), "open": true })
+    };
+    let regs = |r: &Res| r.body["regulations"].as_array().unwrap().clone();
+
+    // Each body adopts by its own rule: the council's motion needs 50%.
+    let m1 = id_of(&sol.post("/api/motions", adopt(council, "Art review")).await);
+    assert_eq!(motion(&mut sol, m1).await.unwrap()["threshold_pct"], 50);
+    assert_eq!(vote(&mut sol, m1, "yes").await, StatusCode::OK);
+    let m2 = id_of(&a.post("/api/motions", adopt(board, "Studio hours")).await);
+    assert_eq!(motion(&mut a, m2).await.unwrap()["threshold_pct"], 67);
+    assert_eq!(vote(&mut a, m2, "yes").await, StatusCode::OK);
+    let list = regs(&sol.get("/api/regulations").await);
+    let art = list.iter().find(|r| r["title"] == "Art review").unwrap();
+    let hours = list.iter().find(|r| r["title"] == "Studio hours").unwrap();
+    assert_eq!(art["body_id"], council);
+    assert_eq!(hours["body_id"], board);
+    let (art_id, hours_id) = (art["id"].as_i64().unwrap(), hours["id"].as_i64().unwrap());
+
+    // The council can't change the Board's regulation...
+    for kind in ["amend", "repeal"] {
+        let r = sol
+            .post(
+                "/api/motions",
+                json!({ "body_id": council, "title": "Change it", "kind": kind,
+                        "regulation_id": hours_id, "reg_text": "Fewer hours." }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{kind}: {}", r.text);
+    }
+    // ...but the Board can change the council's.
+    let m3 = id_of(
+        &a.post(
+            "/api/motions",
+            json!({ "body_id": board, "title": "Tighten art review", "kind": "amend",
+                    "regulation_id": art_id, "reg_text": "Art review, twice.", "open": true }),
+        )
+        .await,
+    );
+    assert_eq!(vote(&mut a, m3, "yes").await, StatusCode::OK);
+    let list = regs(&sol.get("/api/regulations").await);
+    let art = list.iter().find(|r| r["id"] == art_id).unwrap();
+    assert_eq!(art["versions"][0]["text"], "Art review, twice.");
+    assert_eq!(art["body_id"], council, "it still belongs to the council");
+
+    // If the council moves out from under the Board mid-vote, the Board's
+    // open change to it can no longer take effect.
+    let m4 = id_of(
+        &a.post(
+            "/api/motions",
+            json!({ "body_id": board, "title": "Repeal art review", "kind": "repeal",
+                    "regulation_id": art_id, "open": true }),
+        )
+        .await,
+    );
+    let r = a
+        .put(
+            &format!("/api/bodies/{council}"),
+            json!({ "name": "Art council", "kind": "council", "reg_threshold_pct": 50 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(vote(&mut a, m4, "yes").await, StatusCode::OK);
+    let m = motion(&mut a, m4).await.unwrap();
+    assert_eq!(m["status"], "failed", "{m}");
+    assert!(
+        m["outcome"].as_str().unwrap().contains("no longer above"),
+        "{m}"
+    );
+}
+
+#[tokio::test]
 async fn a_voting_bodys_seats_cant_change_by_moving_positions() {
     let app = app();
     let mut a = admin(&app).await;

@@ -120,11 +120,16 @@ pub struct BodyOut {
     window_days: i64,
     archived: bool,
     members: Vec<i64>,
+    /// The body this one sits under, if any.
+    parent_id: Option<i64>,
+    /// Share of yes votes its regulation motions need.
+    reg_threshold_pct: i64,
 }
 
 fn load_bodies(conn: &Connection) -> AppResult<Vec<BodyOut>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, kind, description, quorum_pct, threshold_pct, window_days, archived
+        "SELECT id, name, kind, description, quorum_pct, threshold_pct, window_days, archived,
+                parent_id, reg_threshold_pct
          FROM bodies ORDER BY archived, name COLLATE NOCASE",
     )?;
     let rows = stmt
@@ -139,6 +144,8 @@ fn load_bodies(conn: &Connection) -> AppResult<Vec<BodyOut>> {
                 window_days: r.get(6)?,
                 archived: r.get(7)?,
                 members: vec![],
+                parent_id: r.get(8)?,
+                reg_threshold_pct: r.get(9)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -172,6 +179,68 @@ pub struct BodyInput {
     threshold_pct: i64,
     #[serde(default = "seven")]
     window_days: i64,
+    #[serde(default)]
+    parent_id: Option<i64>,
+    #[serde(default = "two_thirds")]
+    reg_threshold_pct: i64,
+}
+
+fn two_thirds() -> i64 {
+    TWO_THIRDS
+}
+
+/// How deep bodies may nest.
+const MAX_DEPTH: usize = 10;
+
+/// The bodies above this one, nearest first.
+pub fn ancestors(conn: &Connection, body_id: i64) -> AppResult<Vec<i64>> {
+    let mut out = Vec::new();
+    let mut at = body_id;
+    while out.len() <= MAX_DEPTH {
+        let parent: Option<i64> = conn
+            .query_row("SELECT parent_id FROM bodies WHERE id = ?1", [at], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        match parent {
+            Some(p) if p != body_id && !out.contains(&p) => {
+                out.push(p);
+                at = p;
+            }
+            _ => break,
+        }
+    }
+    Ok(out)
+}
+
+/// Whether body `upper` is `lower` itself or above it.
+pub fn at_or_above(conn: &Connection, upper: i64, lower: i64) -> AppResult<bool> {
+    Ok(upper == lower || ancestors(conn, lower)?.contains(&upper))
+}
+
+/// Checks a body may sit under `parent`: it exists, is in use, isn't the
+/// body itself or below it, and the chain stays shallow.
+fn check_parent(conn: &Connection, id: Option<i64>, parent: Option<i64>) -> AppResult<()> {
+    let Some(p) = parent else { return Ok(()) };
+    let ok: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM bodies WHERE id = ?1 AND archived = 0)",
+        [p],
+        |r| r.get(0),
+    )?;
+    if !ok {
+        return Err(AppError::bad("The body it sits under doesn't exist."));
+    }
+    let above = ancestors(conn, p)?;
+    if id.is_some_and(|me| me == p || above.contains(&me)) {
+        return Err(AppError::bad(
+            "A body can't sit under itself or a body below it.",
+        ));
+    }
+    if above.len() + 1 >= MAX_DEPTH {
+        return Err(AppError::bad("Bodies can nest at most 10 deep."));
+    }
+    Ok(())
 }
 
 fn fifty() -> i64 {
@@ -199,6 +268,11 @@ fn clean_body(b: &BodyInput) -> AppResult<(String, String)> {
     if !(50..=100).contains(&b.threshold_pct) {
         return Err(AppError::bad(
             "The share of yes votes needed is between 50% and 100%.",
+        ));
+    }
+    if !(50..=100).contains(&b.reg_threshold_pct) {
+        return Err(AppError::bad(
+            "The share of yes votes regulations need is between 50% and 100%.",
         ));
     }
     if !(1..=60).contains(&b.window_days) {
@@ -231,11 +305,14 @@ pub async fn create_body(
     state
         .db
         .call(move |conn| {
+            check_parent(conn, None, input.parent_id)?;
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO bodies (name, kind, description, quorum_pct, threshold_pct, window_days, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![name, input.kind, description, input.quorum_pct, input.threshold_pct, input.window_days, now()],
+                "INSERT INTO bodies (name, kind, description, quorum_pct, threshold_pct, window_days, created_at,
+                   parent_id, reg_threshold_pct)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![name, input.kind, description, input.quorum_pct, input.threshold_pct, input.window_days, now(),
+                    input.parent_id, input.reg_threshold_pct],
             )
             .map_err(name_conflict)?;
             let id = tx.last_insert_rowid();
@@ -258,11 +335,13 @@ pub async fn update_body(
     state
         .db
         .call(move |conn| {
+            check_parent(conn, Some(id), input.parent_id)?;
             let tx = conn.transaction()?;
             let n = tx
                 .execute(
                     "UPDATE bodies SET name = ?1, kind = ?2, description = ?3, quorum_pct = ?4,
-                     threshold_pct = ?5, window_days = ?6 WHERE id = ?7",
+                     threshold_pct = ?5, window_days = ?6, parent_id = ?8, reg_threshold_pct = ?9
+                     WHERE id = ?7",
                     params![
                         name,
                         input.kind,
@@ -270,7 +349,9 @@ pub async fn update_body(
                         input.quorum_pct,
                         input.threshold_pct,
                         input.window_days,
-                        id
+                        id,
+                        input.parent_id,
+                        input.reg_threshold_pct
                     ],
                 )
                 .map_err(name_conflict)?;
@@ -284,8 +365,11 @@ pub async fn update_body(
                     "body.updated",
                     &name,
                     format!(
-                        "quorum {}%, yes {}%, {} days",
-                        input.quorum_pct, input.threshold_pct, input.window_days
+                        "quorum {}%, yes {}%, regulations {}%, {} days",
+                        input.quorum_pct,
+                        input.threshold_pct,
+                        input.reg_threshold_pct,
+                        input.window_days
                     ),
                 ),
             )?;
@@ -612,6 +696,7 @@ fn apply(tx: &Transaction, m: &Row) -> AppResult<Result<(), String>> {
         "adopt" | "amend" | "repeal" => crate::routes::regulations::apply(
             tx,
             m.id,
+            m.body_id,
             &m.kind,
             m.regulation_id,
             m.reg_title.as_deref(),
@@ -666,19 +751,28 @@ fn regulation_change(conn: &Connection, input: &MotionInput) -> AppResult<RegCha
     let Some(rid) = input.regulation_id else {
         return Err(AppError::bad("Choose the regulation."));
     };
-    let found: Option<(String, String, i64)> = conn
+    let found: Option<(String, String, i64, Option<i64>)> = conn
         .query_row(
-            "SELECT r.title, r.status, (SELECT MAX(version) FROM regulation_versions WHERE regulation_id = r.id)
+            "SELECT r.title, r.status, (SELECT MAX(version) FROM regulation_versions WHERE regulation_id = r.id),
+                    r.body_id
              FROM regulations r WHERE r.id = ?1",
             [rid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((title, status, version)) = found else {
+    let Some((title, status, version, owner)) = found else {
         return Err(AppError::bad("That regulation doesn't exist."));
     };
     if status != "in_force" {
         return Err(AppError::bad("That regulation has been repealed."));
+    }
+    // Only the body that made it, or one above that body, changes it.
+    if let Some(owner) = owner
+        && !at_or_above(conn, input.body_id, owner)?
+    {
+        return Err(AppError::bad(
+            "Only the body that made this regulation, or a body above it, can change it.",
+        ));
     }
     if input.kind == "repeal" {
         return Ok((Some(rid), None, None, Some(version)));
@@ -974,10 +1068,10 @@ fn open_in(tx: &Transaction, user: &CurrentUser, id: i64) -> AppResult<()> {
     if !user.can("governance.propose") && !members(tx, m.body_id)?.contains(&user.id) {
         return Err(AppError::Forbidden);
     }
-    let (quorum, threshold, window): (i64, i64, i64) = tx.query_row(
-        "SELECT quorum_pct, threshold_pct, window_days FROM bodies WHERE id = ?1",
+    let (quorum, threshold, window, reg_threshold): (i64, i64, i64, i64) = tx.query_row(
+        "SELECT quorum_pct, threshold_pct, window_days, reg_threshold_pct FROM bodies WHERE id = ?1",
         [m.body_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     let electorate = members(tx, m.body_id)?;
     if electorate.is_empty() {
@@ -985,10 +1079,12 @@ fn open_in(tx: &Transaction, user: &CurrentUser, id: i64) -> AppResult<()> {
             "This body has no members yet, so nobody can vote. Fill its seats first.",
         ));
     }
-    let threshold = if matches!(m.kind.as_str(), "remove" | "adopt" | "amend" | "repeal") {
-        threshold.max(TWO_THIRDS)
-    } else {
-        threshold
+    // Removals need at least two thirds; regulations follow the body's own
+    // rule for them.
+    let threshold = match m.kind.as_str() {
+        "remove" => threshold.max(TWO_THIRDS),
+        "adopt" | "amend" | "repeal" => reg_threshold,
+        _ => threshold,
     };
     let start = chrono::Utc::now();
     tx.execute(

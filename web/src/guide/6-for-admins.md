@@ -26,7 +26,7 @@ You can only make, change or fill a position that gives permissions you have you
 
 ## Bodies
 
-A body is a board, council or committee whose members vote. Make one under **Governance > New body** and set its rule: how many members must vote, the share of yes votes needed (50 means more yes than no), and how many days voting stays open. Then, when making or editing a position, choose the body under **Seat on a body**; whoever holds that position is a member.
+A body is a board, council or committee whose members vote. Make one under **Governance > New body** and set its rule: how many members must vote, the share of yes votes needed (50 means more yes than no), and how many days voting stays open. Then, when making or editing a position, choose the body under **Seat on a body**; whoever holds that position is a member. Use **Sits under** to place a body under another, such as an Art council under the Board, and **Yes needed for regulations** to set its own process for regulations (67 is two thirds). A body can't sit under itself or a body below it.
 
 Appoint the body's first members directly. Once it opens its first motion, its seats change only by motion, though anyone can still step down. Changing a body's rule affects motions opened afterwards, not ones already open. People with **Propose in any body** can propose motions in a body they don't sit on, but only members vote.
 

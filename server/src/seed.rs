@@ -154,8 +154,10 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
         [r#"["governance.manage","governance.appoint","governance.propose"]"#],
     )?;
     tx.execute(
-        "INSERT INTO bodies (id, name, kind, description, quorum_pct, threshold_pct, window_days, created_at)
-         VALUES (1, 'Board', 'board', 'Votes on the studio''s big decisions and fills its own seats.', 50, 50, 7, ?1)",
+        "INSERT INTO bodies (id, name, kind, description, quorum_pct, threshold_pct, window_days, created_at,
+           parent_id, reg_threshold_pct) VALUES
+         (1, 'Board', 'board', 'Votes on the studio''s big decisions, weighing consumers'' and shareholders'' interests.', 50, 50, 7, ?1, NULL, 67),
+         (2, 'Art council', 'council', 'Sets how art is made and reviewed, under the Board.', 50, 50, 5, ?1, 1, 50)",
         [&n],
     )?;
     tx.execute(
@@ -189,6 +191,10 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
         "UPDATE positions SET body_id = 1 WHERE key = 'board-member'",
         [],
     )?;
+    tx.execute(
+        "UPDATE positions SET body_id = 2 WHERE key = 'art-director'",
+        [],
+    )?;
     // Motions: one decided, one waiting for Avery's vote.
     tx.execute(
         "INSERT INTO motions (id, body_id, title, text, kind, proposer_id, visibility, status, created_at,
@@ -219,9 +225,9 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
     let crunch2 = "Nobody works more than **40 hours** in a week.\n\nOvertime is never expected and never counted for or against anyone. Anyone may call a rest day before a milestone.";
     let assets = "Only use art, sound and fonts the studio has a written licence for.\n\nKeep the licence next to the file in the asset library.";
     tx.execute(
-        "INSERT INTO regulations (id, number, title, adopted_at) VALUES
-           (1, 1, 'Crunch limit', ?1), (2, 2, 'Licensed assets', ?2)",
-        params![ago(117), ago(87)],
+        "INSERT INTO regulations (id, number, title, adopted_at, body_id) VALUES
+           (1, 1, 'Crunch limit', ?1, 1), (2, 2, 'Licensed assets', ?2, 1), (3, 3, 'Art review', ?3, 2)",
+        params![ago(117), ago(87), ago(40)],
     )?;
     for (id, title, kind, rid, rtitle, rtext, base, days) in [
         (
@@ -272,6 +278,25 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
         "INSERT INTO regulation_versions (regulation_id, version, title, text, motion_id, effective_at) VALUES
            (1, 1, 'Crunch limit', ?1, 3, ?4), (2, 1, 'Licensed assets', ?2, 4, ?5), (1, 2, 'Crunch limit', ?3, 5, ?6)",
         params![crunch1, assets, crunch2, ago(117), ago(87), ago(17)],
+    )?;
+    // The Art council adopts its own regulation by its own rule (a simple
+    // majority), binding itself and anything below it.
+    let review = "Every new character and environment gets an art review before it goes into the game.\n\nThe art director runs it; anyone on the Art council may ask for one.";
+    tx.execute(
+        "INSERT INTO motions (id, body_id, title, kind, proposer_id, status, created_at, opened_at, closes_at,
+           decided_at, quorum_pct, threshold_pct, electorate, yes, no, abstain, outcome, reg_title, reg_text)
+         VALUES (6, 2, 'Review art before it goes in', 'adopt', 3, 'passed', ?1, ?1, ?2, ?2, 50, 50, '[3]', 1, 0, 0,
+           'Passed (1 yes, 0 no, 0 abstained; needed more yes than no).', 'Art review', ?3)",
+        params![ago(42), ago(40), review],
+    )?;
+    tx.execute(
+        "INSERT INTO votes (motion_id, user_id, choice, at) VALUES (6, 3, 'yes', ?1)",
+        [ago(41)],
+    )?;
+    tx.execute(
+        "INSERT INTO regulation_versions (regulation_id, version, title, text, motion_id, effective_at)
+         VALUES (3, 1, 'Art review', ?1, 6, ?2)",
+        params![review, ago(40)],
     )?;
 
     let team = |name: &str, kind: &str, desc: &str, color: &str, tags: Value| -> AppResult<i64> {

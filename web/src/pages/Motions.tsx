@@ -23,6 +23,37 @@ const STATUS_TONE = { draft: "muted", open: "accent", passed: "good", failed: "b
 const STATUS_LABEL = { draft: "Draft", open: "Voting", passed: "Passed", failed: "Failed", withdrawn: "Withdrawn" } as const;
 const CHOICE_LABEL: Record<VoteChoice, string> = { yes: "Yes", no: "No", abstain: "Abstain" };
 
+/** The bodies above this one, nearest first. */
+export function bodiesAbove(id: number, bodies: Body[]) {
+  const out: number[] = [];
+  let at = bodies.find((b) => b.id === id)?.parent_id ?? null;
+  while (at !== null && !out.includes(at) && at !== id) {
+    out.push(at);
+    at = bodies.find((b) => b.id === at)?.parent_id ?? null;
+  }
+  return out;
+}
+
+/** This body and every body below it. */
+export function bodyAndBelow(id: number, bodies: Body[]) {
+  return bodies.filter((b) => b.id === id || bodiesAbove(b.id, bodies).includes(id)).map((b) => b.id);
+}
+
+/** Bodies in tree order, each with how deep it sits. */
+export function bodyTree(bodies: Body[]) {
+  const out: { body: Body; depth: number }[] = [];
+  const known = new Set(bodies.map((b) => b.id));
+  const walk = (parent: number | null, depth: number) => {
+    for (const b of bodies.filter((x) => (x.parent_id !== null && known.has(x.parent_id) ? x.parent_id : null) === parent)) {
+      if (out.some((o) => o.body.id === b.id)) continue;
+      out.push({ body: b, depth });
+      walk(b.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return out;
+}
+
 /** People who hold a seat in the body now. */
 export function bodyMembers(body: Body, positions: PositionDef[]) {
   const ids = new Set<number>();
@@ -52,7 +83,7 @@ export function MotionsSection({ bodies, positions, regulations }: { bodies: Bod
     >
       {proposing && (
         <div className="inline-panel">
-          <MotionForm bodies={proposable} positions={positions} regulations={regulations} onDone={() => setProposing(false)} />
+          <MotionForm bodies={proposable} allBodies={bodies} positions={positions} regulations={regulations} onDone={() => setProposing(false)} />
         </div>
       )}
       {loading && !data ? (
@@ -86,9 +117,9 @@ function effectText(m: Motion, positions: PositionDef[], regulations: Regulation
   const seat = positions.find((p) => p.key === m.position_key)?.name ?? m.position_key;
   const reg = regulations.find((r) => r.id === m.regulation_id);
   const rn = reg ? `R-${reg.number} ${reg.title}` : "a regulation";
-  if (m.kind === "adopt") return `Adopts a new regulation, "${m.reg_title}". Needs two thirds yes.`;
-  if (m.kind === "amend") return `Changes ${rn} from version ${m.reg_base_version}${reg && m.reg_title !== reg.title ? `, renaming it "${m.reg_title}"` : ""}. Needs two thirds yes.`;
-  if (m.kind === "repeal") return `Repeals ${rn}. Needs two thirds yes.`;
+  if (m.kind === "adopt") return `Adopts a new regulation, "${m.reg_title}", for this body and the bodies under it.`;
+  if (m.kind === "amend") return `Changes ${rn} from version ${m.reg_base_version}${reg && m.reg_title !== reg.title ? `, renaming it "${m.reg_title}"` : ""}.`;
+  if (m.kind === "repeal") return `Repeals ${rn}.`;
   if (m.kind === "appoint" && m.user_id) return `Gives ${userName(m.user_id)} a seat as ${seat}.`;
   if (m.kind === "remove" && m.user_id) return `Ends ${userName(m.user_id)}'s term as ${seat}.`;
   return null;
@@ -176,7 +207,7 @@ function MotionItem({ m, bodies, positions, regulations }: { m: Motion; bodies: 
   );
 }
 
-function MotionForm({ bodies, positions, regulations, onDone }: { bodies: Body[]; positions: PositionDef[]; regulations: Regulation[]; onDone: () => void }) {
+function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bodies: Body[]; allBodies: Body[]; positions: PositionDef[]; regulations: Regulation[]; onDone: () => void }) {
   const { users, userName } = useApp();
   const [bodyId, setBodyId] = useState(String(bodies[0]?.id ?? ""));
   const [kind, setKind] = useState<MotionKind>("general");
@@ -190,10 +221,15 @@ function MotionForm({ bodies, positions, regulations, onDone }: { bodies: Body[]
   const [regTitle, setRegTitle] = useState("");
   const [regText, setRegText] = useState("");
   const inForce = regulations.filter((r) => r.status === "in_force");
+  // A body changes its own regulations and those of bodies below it.
+  const below = bodyAndBelow(Number(bodyId), allBodies);
+  const changeable = inForce.filter((r) => r.body_id === null || below.includes(r.body_id));
+  const chosenBody = allBodies.find((b) => b.id === Number(bodyId));
+  const regRule = chosenBody ? ` (needs ${chosenBody.reg_threshold_pct === 50 ? "more yes than no" : chosenBody.reg_threshold_pct === 67 ? "two thirds" : `${chosenBody.reg_threshold_pct}%`})` : "";
   const isReg = kind === "adopt" || kind === "amend" || kind === "repeal";
   const chooseReg = (id: string) => {
     setRegId(id);
-    const r = inForce.find((x) => String(x.id) === id);
+    const r = changeable.find((x) => String(x.id) === id);
     setRegTitle(r?.title ?? "");
     setRegText(r?.versions[0]?.text ?? "");
   };
@@ -243,9 +279,9 @@ function MotionForm({ bodies, positions, regulations, onDone }: { bodies: Body[]
               <option value="general">A decision</option>
               <option value="appoint">Give someone a seat</option>
               <option value="remove">End someone's term (needs two thirds)</option>
-              <option value="adopt">Adopt a regulation (needs two thirds)</option>
-              {inForce.length > 0 && <option value="amend">Change a regulation (needs two thirds)</option>}
-              {inForce.length > 0 && <option value="repeal">Repeal a regulation (needs two thirds)</option>}
+              <option value="adopt">Adopt a regulation{regRule}</option>
+              {changeable.length > 0 && <option value="amend">Change a regulation{regRule}</option>}
+              {changeable.length > 0 && <option value="repeal">Repeal a regulation{regRule}</option>}
             </select>
           )}
         </Field>
@@ -305,7 +341,7 @@ function MotionForm({ bodies, positions, regulations, onDone }: { bodies: Body[]
           {(id) => (
             <select id={id} required value={regId} onChange={(e) => chooseReg(e.target.value)}>
               <option value="">Choose a regulation</option>
-              {inForce.map((r) => (
+              {changeable.map((r) => (
                 <option key={r.id} value={r.id}>
                   R-{r.number} {r.title}
                 </option>
@@ -366,7 +402,7 @@ export function BodiesSection({ bodies, positions, loading }: { bodies: Body[]; 
     >
       {creating && (
         <div className="inline-panel">
-          <BodyForm onDone={() => setCreating(false)} />
+          <BodyForm bodies={bodies} onDone={() => setCreating(false)} />
         </div>
       )}
       {loading ? (
@@ -377,16 +413,17 @@ export function BodiesSection({ bodies, positions, loading }: { bodies: Body[]; 
         </Empty>
       ) : (
         <ul className="role-list">
-          {bodies.map((b) =>
+          {bodyTree(bodies).map(({ body: b, depth }) =>
             editing === b.id ? (
               <li key={b.id} className="role-item">
-                <BodyForm body={b} onDone={() => setEditing(null)} />
+                <BodyForm body={b} bodies={bodies} onDone={() => setEditing(null)} />
               </li>
             ) : (
-              <li key={b.id} className="role-item">
+              <li key={b.id} className={`role-item body-depth-${Math.min(depth, 3)}`}>
                 <div className="role-head">
                   <strong>{b.name}</strong>
                   {KIND_LABEL[b.kind] !== b.name && <span className="muted">{KIND_LABEL[b.kind]}</span>}
+                  {b.parent_id !== null && <span className="muted">under {bodies.find((x) => x.id === b.parent_id)?.name}</span>}
                   <span className="grow" />
                   {can("governance.manage") && (
                     <Button size="sm" variant="ghost" onClick={() => setEditing(b.id)}>
@@ -397,6 +434,9 @@ export function BodiesSection({ bodies, positions, loading }: { bodies: Body[]; 
                 {b.description && <p className="role-desc">{b.description}</p>}
                 <p className="role-perms">
                   {ruleText(b.quorum_pct, b.threshold_pct)}. Voting stays open {b.window_days} {b.window_days === 1 ? "day" : "days"}.
+                </p>
+                <p className="role-perms">
+                  Regulations pass with {b.reg_threshold_pct === 50 ? "more yes than no" : b.reg_threshold_pct === 67 ? "two thirds yes" : `${b.reg_threshold_pct}% yes`}, and bind {b.name} and every body under it.
                 </p>
                 <p className="role-perms">
                   Members:{" "}
@@ -411,17 +451,30 @@ export function BodiesSection({ bodies, positions, loading }: { bodies: Body[]; 
   );
 }
 
-function BodyForm({ body, onDone }: { body?: Body; onDone: () => void }) {
+function BodyForm({ body, bodies, onDone }: { body?: Body; bodies: Body[]; onDone: () => void }) {
   const [name, setName] = useState(body?.name ?? "");
   const [kind, setKind] = useState<Body["kind"]>(body?.kind ?? "board");
   const [description, setDescription] = useState(body?.description ?? "");
   const [quorum, setQuorum] = useState(String(body?.quorum_pct ?? 50));
   const [threshold, setThreshold] = useState(String(body?.threshold_pct ?? 50));
   const [windowDays, setWindowDays] = useState(String(body?.window_days ?? 7));
+  const [parent, setParent] = useState(body?.parent_id ? String(body.parent_id) : "");
+  const [regThreshold, setRegThreshold] = useState(String(body?.reg_threshold_pct ?? 67));
+  // It can't sit under itself or a body below it.
+  const parents = bodies.filter((b) => !body || !bodyAndBelow(body.id, bodies).includes(b.id));
   const m = useMutation();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const input = { name, kind, description, quorum_pct: Number(quorum), threshold_pct: Number(threshold), window_days: Number(windowDays) };
+    const input = {
+      name,
+      kind,
+      description,
+      quorum_pct: Number(quorum),
+      threshold_pct: Number(threshold),
+      window_days: Number(windowDays),
+      parent_id: parent ? Number(parent) : null,
+      reg_threshold_pct: Number(regThreshold),
+    };
     const r = await m.run(() => (body ? api.put(`/bodies/${body.id}`, input) : api.post("/bodies", input)));
     if (r) {
       toast(body ? "Body saved" : "Body created");
@@ -456,6 +509,23 @@ function BodyForm({ body, onDone }: { body?: Body; onDone: () => void }) {
         </Field>
         <Field label="Days to vote">
           {(id) => <input id={id} type="number" inputMode="numeric" min={1} max={60} required value={windowDays} onChange={(e) => setWindowDays(e.target.value)} />}
+        </Field>
+      </div>
+      <div className="row-2">
+        <Field label="Sits under" hint="Its regulations bind it and the bodies under it. A higher body's regulations bind it too.">
+          {(id) => (
+            <select id={id} value={parent} onChange={(e) => setParent(e.target.value)}>
+              <option value="">Nothing (a top body)</option>
+              {parents.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <Field label="Yes needed for regulations %" hint="Its own process for adopting, changing or repealing one. 67 is two thirds.">
+          {(id) => <input id={id} type="number" inputMode="numeric" min={50} max={100} required value={regThreshold} onChange={(e) => setRegThreshold(e.target.value)} />}
         </Field>
       </div>
       <p className="muted">Changes apply to motions opened from now on. Open motions keep the rule they opened with.</p>
