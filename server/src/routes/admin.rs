@@ -15,7 +15,7 @@ use crate::error::AppResult;
 /// Rows of a table as JSON objects, with the listed secret columns removed.
 fn dump(conn: &Connection, table: &str, skip: &[&str]) -> AppResult<Vec<Value>> {
     let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
-    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let rows = stmt
         .query_map([], |r| {
             let mut m = Map::new();
