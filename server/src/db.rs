@@ -16,6 +16,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("../migrations/0005_bodies_motions.sql")),
     (6, include_str!("../migrations/0006_regulations.sql")),
     (7, include_str!("../migrations/0007_body_hierarchy.sql")),
+    (8, include_str!("../migrations/0008_activity_team.sql")),
 ];
 
 #[derive(Clone)]

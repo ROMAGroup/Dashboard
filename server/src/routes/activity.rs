@@ -56,10 +56,9 @@ pub fn query(
     } else {
         records
     };
-    let mut sql = format!(
-        "SELECT a.id, a.at, a.actor_id, u.name, a.action, a.entry_id, a.entry_kind, a.entry_title, a.team_id, a.detail
-         FROM activity a LEFT JOIN users u ON u.id = a.actor_id
-         WHERE {snapshot}
+    // Every filter but the team lens, on `a`.
+    let mut filters = format!(
+        "{snapshot}
            AND (a.entry_id IS NULL
                 OR NOT EXISTS (SELECT 1 FROM entries x WHERE x.id = a.entry_id)
                 OR a.entry_id IN (SELECT e.id FROM entries e WHERE {}))",
@@ -68,35 +67,54 @@ pub fn query(
     let mut args: Vec<SqlValue> = vec![];
     if let Some(id) = q.entry {
         args.push(SqlValue::Integer(id));
-        sql.push_str(&format!(" AND a.entry_id = ?{}", args.len()));
+        filters.push_str(&format!(" AND a.entry_id = ?{}", args.len()));
     }
     if let Some(id) = q.actor {
         args.push(SqlValue::Integer(id));
-        sql.push_str(&format!(" AND a.actor_id = ?{}", args.len()));
-    }
-    if let Some(team) = q.team {
-        let tags = followed_tags(conn, team).unwrap_or_default();
-        let mut cond = format!(" AND (a.team_id = {team}");
-        if !tags.is_empty() {
-            let mut ph = vec![];
-            for t in tags {
-                args.push(SqlValue::Text(t));
-                ph.push(format!("?{}", args.len()));
-            }
-            cond.push_str(&format!(
-                " OR a.entry_id IN (SELECT entry_id FROM entry_tags WHERE tag IN ({}))",
-                ph.join(",")
-            ));
-        }
-        cond.push(')');
-        sql.push_str(&cond);
+        filters.push_str(&format!(" AND a.actor_id = ?{}", args.len()));
     }
     if let Some(b) = q.before {
         args.push(SqlValue::Integer(b));
-        sql.push_str(&format!(" AND a.id < ?{}", args.len()));
+        filters.push_str(&format!(" AND a.id < ?{}", args.len()));
     }
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    sql.push_str(&format!(" ORDER BY a.id DESC LIMIT {limit}"));
+    let select = "SELECT a.id, a.at, a.actor_id, u.name, a.action, a.entry_id, a.entry_kind, a.entry_title, a.team_id, a.detail
+         FROM activity a LEFT JOIN users u ON u.id = a.actor_id";
+    let sql = match q.team {
+        None => format!("{select} WHERE {filters} ORDER BY a.id DESC LIMIT {limit}"),
+        Some(team) => {
+            // A team's rows, plus rows about entries carrying a tag the team
+            // follows. One `team_id = ? OR entry_id IN (...)` condition made
+            // SQLite walk the whole table newest first, so a team with little
+            // history read every row (10-15 ms at 150,000). Each side now
+            // takes its newest `limit` rows through its own index, and the
+            // two lists are merged.
+            args.push(SqlValue::Integer(team));
+            let mut parts = vec![format!(
+                "SELECT id FROM (SELECT a.id FROM activity a
+                   WHERE a.team_id = ?{} AND {filters} ORDER BY a.id DESC LIMIT {limit})",
+                args.len()
+            )];
+            let tags = followed_tags(conn, team).unwrap_or_default();
+            if !tags.is_empty() {
+                let mut ph = vec![];
+                for t in tags {
+                    args.push(SqlValue::Text(t));
+                    ph.push(format!("?{}", args.len()));
+                }
+                parts.push(format!(
+                    "SELECT id FROM (SELECT a.id FROM activity a
+                       WHERE a.entry_id IN (SELECT entry_id FROM entry_tags WHERE tag IN ({}))
+                         AND {filters} ORDER BY a.id DESC LIMIT {limit})",
+                    ph.join(",")
+                ));
+            }
+            format!(
+                "{select} WHERE a.id IN ({}) ORDER BY a.id DESC LIMIT {limit}",
+                parts.join(" UNION ")
+            )
+        }
+    };
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
         .query_map(params_from_iter(args.iter()), |r| {
