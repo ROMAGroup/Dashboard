@@ -491,13 +491,13 @@ struct FakeGithub {
 }
 
 async fn fake_github() -> FakeGithub {
-    let mut rng = rand::thread_rng();
-    let private = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
+    let mut rng = rand::rng();
+    let private = rsa::PrivateKey::new(&mut rng, 2048).unwrap();
     let public = private.to_public_key();
     let jwks = json!({ "keys": [{
         "kty": "RSA", "kid": "test-key", "alg": "RS256", "use": "sig",
-        "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
-        "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+        "n": URL_SAFE_NO_PAD.encode(public.n().to_be_bytes_trimmed_vartime()),
+        "e": URL_SAFE_NO_PAD.encode(public.e().to_be_bytes_trimmed_vartime()),
     }]});
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
