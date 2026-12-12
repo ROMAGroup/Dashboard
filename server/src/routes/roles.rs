@@ -100,7 +100,7 @@ fn clean(input: &RoleInput) -> AppResult<(String, String, Vec<String>)> {
 }
 
 fn ensure_holds(user: &CurrentUser, perms: &[String]) -> AppResult<()> {
-    if perms.iter().all(|p| user.can(p)) {
+    if perms.iter().all(|p| user.can_pass_on(p)) {
         Ok(())
     } else {
         Err(AppError::bad(

@@ -321,7 +321,7 @@ pub fn ensure_can_grant(conn: &Connection, user: &CurrentUser, role: &str) -> Ap
         |r| r.get(0),
     )?;
     let perms = auth::role_permissions(role, &stored);
-    if perms.iter().all(|p| user.can(p)) {
+    if perms.iter().all(|p| user.can_pass_on(p)) {
         Ok(())
     } else {
         Err(AppError::bad(

@@ -209,6 +209,13 @@ impl CurrentUser {
         debug_assert!(is_permission(permission), "unknown permission {permission}");
         self.permissions.iter().any(|p| p == permission)
     }
+    /// Whether this person may hand `permission` on to someone else, through
+    /// a role or a position. Only the role's permissions count: what a
+    /// position gives lasts only for its term, so it can't be passed on.
+    pub fn can_pass_on(&self, permission: &str) -> bool {
+        debug_assert!(is_permission(permission), "unknown permission {permission}");
+        self.role_permissions.iter().any(|p| p == permission)
+    }
     pub fn require(&self, permission: &str) -> AppResult<()> {
         if self.can(permission) {
             Ok(())

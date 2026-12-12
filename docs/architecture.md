@@ -65,7 +65,9 @@ not a record visibility and stays text.
   hold now (`auth::load_user`); a term counts while `ended_at` is empty and
   `ends_at` is empty or still ahead, so a set term ends by itself with no
   job. Creating, changing, filling or emptying a position needs every
-  permission it grants. Terms are never deleted; deactivating an account
+  permission it grants. Only a role's permissions can be handed on (to a
+  role, a position or a person); those held through a position end with
+  the term and can't be passed on. Terms are never deleted; deactivating an account
   ends its terms. Who holds what is studio-wide, and so is its history.
 - Bodies and motions (`bodies`, `motions`, `votes`; `routes/motions.rs`).
   A position with a `body_id` is a seat on that body; its current holders

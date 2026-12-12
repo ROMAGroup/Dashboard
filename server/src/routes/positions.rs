@@ -197,7 +197,20 @@ fn clean(input: &PositionInput) -> AppResult<Clean> {
 }
 
 /// Nobody can make a position grant, or put someone into a position that
-/// grants, a permission they don't hold themselves.
+/// grants, a permission their role doesn't give them: a permission held
+/// through a position ends with the term and can't be passed on.
+fn ensure_can_grant(user: &CurrentUser, perms: &[String]) -> AppResult<()> {
+    if perms.iter().all(|p| user.can_pass_on(p)) {
+        Ok(())
+    } else {
+        Err(AppError::bad(
+            "You can only give out permissions your role has, not ones you hold through a position.",
+        ))
+    }
+}
+
+/// Nobody can change, archive or end a term in a position that grants a
+/// permission they don't hold themselves.
 fn ensure_holds(user: &CurrentUser, perms: &[String]) -> AppResult<()> {
     if perms.iter().all(|p| user.can(p)) {
         Ok(())
@@ -311,7 +324,7 @@ pub async fn create(
 ) -> AppResult<Json<Value>> {
     user.require("governance.manage")?;
     let c = clean(&input)?;
-    ensure_holds(&user, &c.perms)?;
+    ensure_can_grant(&user, &c.perms)?;
     state
         .db
         .call(move |conn| {
@@ -362,7 +375,7 @@ pub async fn update(
 ) -> AppResult<Json<Value>> {
     user.require("governance.manage")?;
     let c = clean(&input)?;
-    ensure_holds(&user, &c.perms)?;
+    ensure_can_grant(&user, &c.perms)?;
     state
         .db
         .call(move |conn| {
@@ -479,7 +492,7 @@ pub async fn appoint(
             if archived {
                 return Err(AppError::bad("This position is archived."));
             }
-            ensure_holds(&user, &perms)?;
+            ensure_can_grant(&user, &perms)?;
             ensure_direct_allowed(conn, body_id)?;
             let who: Option<String> = conn
                 .query_row(

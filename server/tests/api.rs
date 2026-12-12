@@ -1732,3 +1732,61 @@ async fn bodies_vote_on_motions_that_change_their_own_seats() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 }
+
+#[tokio::test]
+async fn a_term_limited_seat_cant_hand_its_powers_on_past_the_term() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
+    let mut a = admin(&app).await;
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    // A one-year chair that runs governance and manages people.
+    let chair = json!({ "name": "Chair", "term_days": 365,
+        "permissions": ["governance.manage", "governance.appoint", "people.manage"] });
+    assert_eq!(a.post("/api/positions", chair).await.status, StatusCode::OK);
+    let r = a
+        .post("/api/positions/chair/terms", json!({ "user_id": jun_id }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+    // While chair, Jun can't make the seat's powers permanent: not with a
+    // position without an end...
+    let r = jun
+        .post(
+            "/api/positions",
+            json!({ "name": "Shadow chair",
+                    "permissions": ["governance.manage", "governance.appoint", "people.manage"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    // ...nor with a role.
+    let r = jun
+        .post(
+            "/api/roles",
+            json!({ "name": "Shadow", "permissions": ["people.manage", "entries.create"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+
+    // When the term runs out, the powers go.
+    state
+        .db
+        .call(|c| {
+            c.execute(
+                "UPDATE position_terms SET ends_at = '2000-01-01T00:00:00Z' WHERE ended_at IS NULL",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let perms = me(&mut jun).await["permissions"].clone();
+    assert!(
+        !perms
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "governance.manage" || p == "people.manage"),
+        "{perms}"
+    );
+}
