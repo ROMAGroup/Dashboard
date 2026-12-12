@@ -130,10 +130,10 @@ jobs:
           echo "OK"
 
   budget:
-    # Fails the run when a job passes 5 minutes or the run passes 10, and
-    # shows every job's time in the run summary (handbook: speed.md).
+    # Fails a run that breaks the time budgets and shows every job's time
+    # in the run summary (handbook: speed.md).
     needs: [repo-standard, changes, server, crates, web, guide]
-    if: always()
+    if: ${{ !cancelled() }}
     permissions:
       actions: read
       contents: read
