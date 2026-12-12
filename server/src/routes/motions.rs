@@ -774,6 +774,11 @@ fn regulation_change(conn: &Connection, input: &MotionInput) -> AppResult<RegCha
             "Only the body that made this regulation, or a body above it, can change it.",
         ));
     }
+    if input.reg_base_version.is_some_and(|b| b != version) {
+        return Err(AppError::Conflict(format!(
+            "That regulation has changed since you started (it is at version {version} now). Reload and try again."
+        )));
+    }
     if input.kind == "repeal" {
         return Ok((Some(rid), None, None, Some(version)));
     }
@@ -908,6 +913,10 @@ pub struct MotionInput {
     /// The regulation's full new text (adopt, amend).
     #[serde(default)]
     reg_text: Option<String>,
+    /// The version the proposer read (amend, repeal). When given, the
+    /// motion is refused if the regulation has changed since.
+    #[serde(default)]
+    reg_base_version: Option<i64>,
     #[serde(default = "studio")]
     visibility: String,
     /// Open voting at once instead of keeping a draft.
