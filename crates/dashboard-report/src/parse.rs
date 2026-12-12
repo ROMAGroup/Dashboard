@@ -7,15 +7,19 @@ use std::collections::BTreeMap;
 use health_report::{
     Benchmark, Coverage, Diagnostics, Failure, SecurityScan, Suite, clean, limits,
 };
-use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, XmlVersion};
 use serde_json::Value;
 
 fn attr(e: &BytesStart, name: &[u8]) -> Option<String> {
     e.attributes()
         .flatten()
-        .find(|a| a.key.as_ref() == name)
-        .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
+        .find(|a| a.key.as_ref().as_bytes() == name)
+        .and_then(|a| {
+            a.normalized_value(XmlVersion::Implicit1_0)
+                .ok()
+                .map(|v| v.into_owned())
+        })
 }
 
 type RawSuite = (String, Option<u64>, Vec<Case>);
@@ -81,21 +85,25 @@ pub fn junit(xml: &str, group: Option<&str>) -> Result<Vec<Suite>, String> {
             .read_event()
             .map_err(|e| format!("invalid XML at byte {}: {e}", reader.buffer_position()))?;
         match ev {
-            Event::Start(e) if e.name().as_ref() == b"testsuite" => {
+            Event::Start(e) if e.name().as_ref().as_bytes() == b"testsuite" => {
                 suites.push(suite_head(&e));
                 stack.push(suites.len() - 1);
             }
             // `<testsuite/>` has no end tag and no cases.
-            Event::Empty(e) if e.name().as_ref() == b"testsuite" => suites.push(suite_head(&e)),
-            Event::End(e) if e.name().as_ref() == b"testsuite" => {
+            Event::Empty(e) if e.name().as_ref().as_bytes() == b"testsuite" => {
+                suites.push(suite_head(&e))
+            }
+            Event::End(e) if e.name().as_ref().as_bytes() == b"testsuite" => {
                 stack.pop();
             }
-            Event::Start(e) if e.name().as_ref() == b"testcase" => case = Some(case_head(&e)),
-            Event::Empty(e) if e.name().as_ref() == b"testcase" => {
+            Event::Start(e) if e.name().as_ref().as_bytes() == b"testcase" => {
+                case = Some(case_head(&e))
+            }
+            Event::Empty(e) if e.name().as_ref().as_bytes() == b"testcase" => {
                 let i = current(&mut suites, &stack);
                 suites[i].2.push(case_head(&e));
             }
-            Event::End(e) if e.name().as_ref() == b"testcase" => {
+            Event::End(e) if e.name().as_ref().as_bytes() == b"testcase" => {
                 in_msg = false;
                 if let Some(c) = case.take() {
                     let i = current(&mut suites, &stack);
@@ -103,7 +111,7 @@ pub fn junit(xml: &str, group: Option<&str>) -> Result<Vec<Suite>, String> {
                 }
             }
             Event::Start(e) | Event::Empty(e) => {
-                let tag = e.name().as_ref().to_vec();
+                let tag = e.name().as_ref().as_bytes().to_vec();
                 if let Some(c) = case.as_mut() {
                     match tag.as_slice() {
                         b"failure" | b"error" => {
@@ -122,12 +130,13 @@ pub fn junit(xml: &str, group: Option<&str>) -> Result<Vec<Suite>, String> {
                 }
             }
             Event::End(e) => {
-                if matches!(e.name().as_ref(), b"failure" | b"error") {
+                if matches!(e.name().as_ref().as_bytes(), b"failure" | b"error") {
                     in_msg = false;
                 }
             }
             Event::Text(t) if in_msg => {
-                if let (Some(c), Ok(text)) = (case.as_mut(), t.unescape()) {
+                if let Some(c) = case.as_mut() {
+                    let text = t.xml10_content();
                     let excerpt: String = text.lines().take(30).collect::<Vec<_>>().join("\n");
                     if !excerpt.trim().is_empty() {
                         if !c.message.is_empty() {
@@ -139,7 +148,7 @@ pub fn junit(xml: &str, group: Option<&str>) -> Result<Vec<Suite>, String> {
             }
             Event::CData(t) if in_msg => {
                 if let Some(c) = case.as_mut() {
-                    let text = String::from_utf8_lossy(&t).into_owned();
+                    let text = t.xml10_content();
                     let excerpt: String = text.lines().take(30).collect::<Vec<_>>().join("\n");
                     if !c.message.is_empty() {
                         c.message.push('\n');
@@ -233,7 +242,9 @@ pub fn coverage(text: &str) -> Result<Coverage, String> {
                 .read_event()
                 .map_err(|e| format!("coverage XML: {e}"))?
             {
-                Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"coverage" => {
+                Event::Start(e) | Event::Empty(e)
+                    if e.name().as_ref().as_bytes() == b"coverage" =>
+                {
                     let rate = |n: &[u8]| {
                         attr(&e, n)
                             .and_then(|v| v.parse::<f64>().ok())

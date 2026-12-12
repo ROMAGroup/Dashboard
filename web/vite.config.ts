@@ -16,13 +16,15 @@ export default defineConfig({
     sourcemap: false,
     // The server's CSP forbids inline scripts, so never inline assets as scripts.
     assetsInlineLimit: 0,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         // Libraries change less often than app code, so they cache separately.
-        manualChunks: {
-          react: ["react", "react-dom", "react-router-dom"],
-          markdown: ["react-markdown", "remark-gfm"],
-          icons: ["lucide-react"],
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/ },
+            { name: "markdown", test: /node_modules[\\/](react-markdown|remark-|rehype-|micromark|mdast-|hast-|unified|unist-|vfile)/ },
+            { name: "icons", test: /node_modules[\\/]lucide-react[\\/]/ },
+          ],
         },
       },
     },
