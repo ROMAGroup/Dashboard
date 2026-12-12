@@ -52,7 +52,7 @@ Regulations are the studio's own written rules, numbered *R-1*, *R-2* and so on.
 - **Who can change one:** the body that made it, or a body above that one. A body can't change a regulation from a body above it or beside it.
 - **Nobody edits a regulation directly.** A body adopts, changes or repeals one by passing a motion. Choose **Adopt a regulation**, **Change a regulation** or **Repeal a regulation** when you propose a motion. To change one, you edit its whole text; voters see your changes highlighted.
 - **Every version is kept.** **Earlier versions** shows what each change added (underlined) and removed (struck through), when, and which motion did it. A repealed rule moves to **Repealed** with all its versions.
-- **If two changes compete**, the first to pass wins. The other fails, because it was written against a version that no longer stands. Propose it again against the new text.
+- **If two changes compete**, the first to pass wins. The other fails, because it was written against a version that no longer stands. Propose it again against the new text. The same goes for a change you start while someone else's passes: when you propose it, Dashboard says the regulation changed since you started, so reload and make your change to the new text.
 
 ## Your own calendar app
 

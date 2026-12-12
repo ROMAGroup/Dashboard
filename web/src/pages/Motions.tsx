@@ -248,6 +248,9 @@ function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bod
         user_id: kind === "appoint" ? Number(who) : null,
         term_id: kind === "remove" ? Number(term) : null,
         regulation_id: kind === "amend" || kind === "repeal" ? Number(regId) : null,
+        // The version the text was written against, so a change that passed
+        // meanwhile isn't silently undone.
+        reg_base_version: kind === "amend" || kind === "repeal" ? (changeable.find((x) => String(x.id) === regId)?.versions[0]?.version ?? null) : null,
         reg_title: kind === "adopt" || kind === "amend" ? regTitle : null,
         reg_text: kind === "adopt" || kind === "amend" ? regText : null,
         visibility: membersOnly && !isReg ? "body" : "studio",

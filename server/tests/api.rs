@@ -2155,3 +2155,69 @@ async fn only_someone_who_may_propose_there_opens_a_draft() {
     );
     assert_eq!(motion(&mut jun, draft).await.unwrap()["status"], "draft");
 }
+
+#[tokio::test]
+async fn an_amendment_written_against_an_old_version_is_refused() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let body = id_of(
+        &a.post("/api/bodies", json!({ "name": "Board", "kind": "board" }))
+            .await,
+    );
+    let r = a
+        .post(
+            "/api/positions",
+            json!({ "name": "Board member", "body_id": body }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = a
+        .post(
+            "/api/positions/board-member/terms",
+            json!({ "user_id": admin_id }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let pass = async |a: &mut Client, m: Value| {
+        let id = id_of(&a.post("/api/motions", m).await);
+        assert_eq!(vote(a, id, "yes").await, StatusCode::OK);
+        assert_eq!(motion(a, id).await.unwrap()["status"], "passed");
+    };
+    pass(
+        &mut a,
+        json!({ "body_id": body, "title": "Adopt", "kind": "adopt", "reg_title": "Hours",
+                "reg_text": "At most 45 hours.", "open": true }),
+    )
+    .await;
+    let r1 = a.get("/api/regulations").await.body["regulations"][0]["id"]
+        .as_i64()
+        .unwrap();
+    // Someone opens the form on version 1; meanwhile version 2 passes.
+    pass(
+        &mut a,
+        json!({ "body_id": body, "title": "Add overtime pay", "kind": "amend",
+                "regulation_id": r1, "reg_text": "At most 45 hours. Overtime is paid.",
+                "reg_base_version": 1, "open": true }),
+    )
+    .await;
+    // Their text, written against version 1, would silently drop version 2's
+    // change, so it is refused rather than recorded against version 2.
+    for kind in ["amend", "repeal"] {
+        let r = a
+            .post(
+                "/api/motions",
+                json!({ "body_id": body, "title": "Fewer hours", "kind": kind,
+                        "regulation_id": r1, "reg_text": "At most 40 hours.",
+                        "reg_base_version": 1, "open": true }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{kind}: {}", r.text);
+    }
+    let reg = &a.get("/api/regulations").await.body["regulations"][0];
+    assert_eq!(
+        reg["versions"][0]["text"],
+        "At most 45 hours. Overtime is paid."
+    );
+    assert_eq!(reg["status"], "in_force");
+}
