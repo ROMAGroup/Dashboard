@@ -12,7 +12,7 @@ inputs:
     required: true
   outcome:
     description: >-
-      The job's result so far. Pass `${{ job.status }}`. Required so a build
+      The job's result so far: pass the job.status expression. Required so a build
       that broke before any test ran can't be reported as passing.
     required: true
   check:
@@ -89,7 +89,9 @@ runs:
         IN_DRY_RUN: ${{ inputs.dry-run }}
       run: |
         args=(--server "$IN_SERVER" --project "$IN_PROJECT" --outcome "$IN_OUTCOME" --check "$IN_CHECK")
-        add() { local flag=$1; while IFS= read -r line; do line="${line#"${line%%[![:space:]]*}"}"; [ -n "$line" ] && args+=("$flag" "$line"); done <<< "$2"; }
+        # `if`, not `&&`: under `bash -e` a false `[ ]` as the loop's last
+        # command makes `add` return 1 and silently ends the step.
+        add() { local flag=$1; while IFS= read -r line; do line="${line#"${line%%[![:space:]]*}"}"; if [ -n "$line" ]; then args+=("$flag" "$line"); fi; done <<< "$2"; }
         add --junit "$IN_JUNIT"
         add --bench "$IN_BENCH"
         add --sarif "$IN_SARIF"
