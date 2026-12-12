@@ -4096,3 +4096,33 @@ details[open] > summary.suite-head::after {
   flex-wrap: wrap;
   gap: 4px 12px;
 }
+
+/* Agents (agent scoreboard) */
+.agents-note {
+  margin-top: var(--s-2);
+  max-width: 75ch;
+}
+.agents-gaps {
+  margin: 0;
+  padding-left: var(--s-4);
+  color: var(--text-2);
+  max-width: 75ch;
+}
+.agents-gaps li + li {
+  margin-top: var(--s-1);
+}
+.agents-pr-title {
+  max-width: 44ch;
+}
+.agents-pr-title a {
+  display: inline;
+  text-align: left;
+}
+@media (min-width: 861px) {
+  .agents-table td:first-child {
+    min-width: 11rem;
+  }
+}
+.agents-table td.num .cell-sub {
+  white-space: nowrap;
+}

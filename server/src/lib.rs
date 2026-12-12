@@ -2,6 +2,7 @@
 //! `/feed`, and the built web app for everything else.
 
 pub mod activity;
+pub mod agents;
 pub mod auth;
 pub mod config;
 pub mod crypto;
@@ -90,7 +91,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .nest("/api", routes::api())
-        .nest("/v1", health::routes::v1())
+        .nest("/v1", health::routes::v1().merge(agents::v1()))
         .merge(health::routes::badges())
         .route("/feed/{token}", axum::routing::get(routes::calendar::feed));
 

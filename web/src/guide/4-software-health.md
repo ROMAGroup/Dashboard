@@ -42,3 +42,14 @@ Click a check's name to see that test run: which tests failed, and the message e
 People who manage projects add them with **Add project**, then copy the setup snippet from the project's **Settings** into its GitHub workflow. Badges for a README are there too. The technical details are in `docs/software-health.md`.
 
 ![Project settings](../../public/guide/health-settings.png)
+
+## How the AI agents are doing
+
+**Agents** in the left menu shows how pull requests made by AI agents held up. A pull request *held up* if it went in with passing checks and nobody had to undo it or fix it with a later one. The top table compares each agent and model: how many of their changes went in, how many held up, how many were undone ("Reverted") or needed a fix ("Fixed later"), how often the checks passed the first time, and how much check time each change cost.
+
+![Agents](../../public/guide/agents.png)
+
+Below it is every pull request, newest first. **Didn't hold up** shows only the ones that went wrong; click a title to open it on GitHub. A change only counts as *settled* after two weeks, since problems can still turn up before then. When an agent has fewer than ten changes, its numbers say "Too few to rank": wait for more before drawing conclusions.
+
+The scores come from AgentEvals once a day. They don't include what an agent cost in tokens or money, because agents don't record that yet.
+

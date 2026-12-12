@@ -553,5 +553,10 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
     )?;
     tx.commit()?;
     crate::health::seed::seed(conn, slice)?;
+    crate::agents::store_unverified(
+        conn,
+        &crate::agents::demo(chrono::Utc::now()),
+        chrono::Utc::now(),
+    )?;
     Ok(out)
 }
