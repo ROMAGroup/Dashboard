@@ -133,5 +133,17 @@ history rows), release build, Linux cloud container:
   slow query delays every request queued behind it; that is what made the
   overview's other calls slow too. Keep queries indexed. A pool of read
   connections (WAL allows it) is the next step if that stops being enough.
-- A team's history scans rows without an index on `activity.team_id`
-  (about 15 ms at 150,000 rows when the team has little history).
+- A team's history used one `team_id = ? OR entry_id IN (followed tags)`
+  query. SQLite answered it by walking the whole table newest first, so a
+  team with little history read every row: 10-12 ms at 150,000 rows. The
+  two halves are now separate queries merged by id. The team half walks
+  the `activity(team_id, id)` index and the tag half walks
+  `activity(entry_id)`, each stopping at the page size: 0.12 ms. The cost
+  moved to teams that follow tags on entries with a long history. The tag
+  half sorts all of those entries' rows: 1.9 ms (was 0.3 ms) for a tag on
+  2,000 entries with 30,000 history rows. A busy team went from 0.07 to
+  0.19 ms.
+- The plain index alone was not enough. It worked only once `ANALYZE` had
+  run, which the server never does. Without it, a busy team's history went
+  from 0.09 ms to 27 ms. Queries that need an index to stay fast should not
+  depend on the planner's statistics.
