@@ -148,7 +148,8 @@ its history. Before merging:
 2. Resolve conflicts or problems first (merge `main` into the branch, fix,
    re-run the checks); CI must be green on the final head.
 3. Squash and merge, then delete the branch.
-Merge only when a person asks for it.
+The agent that opened the PR merges it itself once CI is green: no asking
+Pranav, no human review (About's AGENTS.md).
 
 ## Before you open a PR
 - Both build-and-test blocks above pass; paste their last lines in the PR.
