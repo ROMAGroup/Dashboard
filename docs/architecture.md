@@ -92,6 +92,13 @@ not a record visibility and stays text.
   overwrite a newer version. Numbers are never reused; versions are never
   changed or deleted. The page shows word-level changes between versions
   (`web/src/lib/diff.ts`).
+- Bodies can sit under one other body (`bodies.parent_id`, no loops, at
+  most 10 deep). Each body sets `reg_threshold_pct`, its own rule for
+  regulation motions (default 67). A regulation's `body_id` is the body
+  that adopted it; it binds that body and every body below.
+  `motions::at_or_above` decides who may amend or repeal: the owning body
+  or one above it, checked when the motion is proposed and again when it
+  takes effect.
 - Visibility: `studio` (everyone) or `team` (that team's members and admins).
   Health projects can also be `public` (readable without signing in).
   `auth::visibility_sql` is the single filter used by every read path.

@@ -4223,3 +4223,13 @@ details[open] > summary.suite-head::after {
   gap: var(--s-3);
   margin-top: var(--s-2);
 }
+
+/* A body under another sits indented under it. */
+.body-depth-1 {
+  padding-left: calc(var(--s-4) + 20px);
+}
+
+.body-depth-2,
+.body-depth-3 {
+  padding-left: calc(var(--s-4) + 40px);
+}

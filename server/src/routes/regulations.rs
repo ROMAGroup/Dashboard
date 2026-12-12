@@ -29,6 +29,8 @@ pub struct VersionOut {
 pub struct RegulationOut {
     id: i64,
     number: i64,
+    /// The body that made it; it binds that body and every body below.
+    body_id: Option<i64>,
     title: String,
     status: String,
     adopted_at: String,
@@ -46,7 +48,7 @@ pub async fn list(State(state): State<AppState>, _user: CurrentUser) -> AppResul
             crate::routes::motions::settle(conn)?;
             let mut regs: Vec<RegulationOut> = {
                 let mut stmt = conn.prepare(
-                    "SELECT id, number, title, status, adopted_at, repealed_at, repealed_by
+                    "SELECT id, number, title, status, adopted_at, repealed_at, repealed_by, body_id
                      FROM regulations ORDER BY number",
                 )?;
                 stmt.query_map([], |r| {
@@ -58,6 +60,7 @@ pub async fn list(State(state): State<AppState>, _user: CurrentUser) -> AppResul
                         adopted_at: r.get(4)?,
                         repealed_at: r.get(5)?,
                         repealed_by: r.get(6)?,
+                        body_id: r.get(7)?,
                         versions: Vec::new(),
                     })
                 })?
@@ -99,6 +102,7 @@ pub async fn list(State(state): State<AppState>, _user: CurrentUser) -> AppResul
 pub fn apply(
     tx: &Transaction,
     motion_id: i64,
+    body_id: i64,
     kind: &str,
     regulation_id: Option<i64>,
     title: Option<&str>,
@@ -116,8 +120,8 @@ pub fn apply(
             |r| r.get(0),
         )?;
         tx.execute(
-            "INSERT INTO regulations (number, title, adopted_at) VALUES (?1, ?2, ?3)",
-            params![number, title, n],
+            "INSERT INTO regulations (number, title, adopted_at, body_id) VALUES (?1, ?2, ?3, ?4)",
+            params![number, title, n, body_id],
         )?;
         let rid = tx.last_insert_rowid();
         tx.execute(
@@ -139,18 +143,26 @@ pub fn apply(
     let Some(rid) = regulation_id else {
         return Ok(Err("it names no regulation".into()));
     };
-    let found: Option<(i64, String, String, i64)> = tx
+    let found: Option<(i64, String, String, i64, Option<i64>)> = tx
         .query_row(
             "SELECT r.number, r.title, r.status,
-               (SELECT MAX(version) FROM regulation_versions WHERE regulation_id = r.id)
+               (SELECT MAX(version) FROM regulation_versions WHERE regulation_id = r.id), r.body_id
              FROM regulations r WHERE r.id = ?1",
             [rid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((number, old_title, status, version)) = found else {
+    let Some((number, old_title, status, version, owner)) = found else {
         return Ok(Err("the regulation is gone".into()));
     };
+    // The bodies may have been rearranged while the motion was open.
+    if let Some(owner) = owner
+        && !crate::routes::motions::at_or_above(tx, body_id, owner)?
+    {
+        return Ok(Err(format!(
+            "R-{number} belongs to a body this one is no longer above"
+        )));
+    }
     if status != "in_force" {
         return Ok(Err(format!("R-{number} was repealed meanwhile")));
     }

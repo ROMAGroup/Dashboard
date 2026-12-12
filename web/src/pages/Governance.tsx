@@ -47,7 +47,7 @@ export function Governance() {
         </div>
       )}
       <MotionsSection bodies={bodies} positions={positions} regulations={regulations} />
-      <RegulationsSection regulations={regulations} loading={regsQ.loading && !regsQ.data} />
+      <RegulationsSection regulations={regulations} bodies={bodies} loading={regsQ.loading && !regsQ.data} />
       <BodiesSection bodies={bodies} positions={positions} loading={bodiesQ.loading && !bodiesQ.data} />
       <Section title="Positions">
         {loading && !data ? (

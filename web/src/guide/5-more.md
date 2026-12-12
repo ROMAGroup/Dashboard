@@ -48,7 +48,9 @@ Regulations are the studio's own written rules, numbered *R-1*, *R-2* and so on.
 
 ![A regulation and its earlier version](../../public/guide/governance-regulation.png)
 
-- **Nobody edits a regulation directly.** A body adopts, changes or repeals one by passing a motion, and that always needs two thirds yes. Choose **Adopt a regulation**, **Change a regulation** or **Repeal a regulation** when you propose a motion. To change one, you edit its whole text; voters see your changes highlighted.
+- **Each body makes its own.** Any body can adopt regulations by its own process: under **Bodies** it says how many yes votes its regulations need. A regulation binds the body that made it and every body under it, so the Board's bind everyone below the Board. Each regulation says which body made it and whom it binds. If two disagree, the higher body's wins.
+- **Who can change one:** the body that made it, or a body above that one. A body can't change a regulation from a body above it or beside it.
+- **Nobody edits a regulation directly.** A body adopts, changes or repeals one by passing a motion. Choose **Adopt a regulation**, **Change a regulation** or **Repeal a regulation** when you propose a motion. To change one, you edit its whole text; voters see your changes highlighted.
 - **Every version is kept.** **Earlier versions** shows what each change added (underlined) and removed (struck through), when, and which motion did it. A repealed rule moves to **Repealed** with all its versions.
 - **If two changes compete**, the first to pass wins. The other fails, because it was written against a version that no longer stands. Propose it again against the new text.
 

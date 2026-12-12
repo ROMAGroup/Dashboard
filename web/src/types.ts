@@ -78,6 +78,10 @@ export interface Body {
   /** 50 means more yes than no; higher is that share of yes and no votes. */
   threshold_pct: number;
   window_days: number;
+  /** The body this one sits under; null at the top. */
+  parent_id: number | null;
+  /** Share of yes votes its regulation motions need (its own process). */
+  reg_threshold_pct: number;
 }
 
 export type MotionKind = "general" | "appoint" | "remove" | "adopt" | "amend" | "repeal";
@@ -132,6 +136,8 @@ export interface RegulationVersion {
 export interface Regulation {
   id: number;
   number: number;
+  /** The body that made it. It binds that body and every body below it. */
+  body_id: number | null;
   title: string;
   status: "in_force" | "repealed";
   adopted_at: string;

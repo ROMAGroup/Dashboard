@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { ScrollText } from "lucide-react";
 import { diffWords } from "../lib/diff";
-import type { Regulation, RegulationVersion } from "../types";
+import type { Body, Regulation, RegulationVersion } from "../types";
+import { bodyAndBelow } from "./Motions";
 import { Section } from "../components/Page";
 import { Markdown } from "../components/Markdown";
 import { Badge, Empty, Skeleton } from "../components/ui";
@@ -26,7 +27,7 @@ export function Changes({ before, after }: { before: string; after: string }) {
   );
 }
 
-export function RegulationsSection({ regulations, loading }: { regulations: Regulation[]; loading: boolean }) {
+export function RegulationsSection({ regulations, bodies, loading }: { regulations: Regulation[]; bodies: Body[]; loading: boolean }) {
   const inForce = regulations.filter((r) => r.status === "in_force");
   const repealed = regulations.filter((r) => r.status === "repealed");
   return (
@@ -42,7 +43,7 @@ export function RegulationsSection({ regulations, loading }: { regulations: Regu
           {inForce.length > 0 && (
             <ul className="role-list">
               {inForce.map((r) => (
-                <RegulationItem key={r.id} r={r} />
+                <RegulationItem key={r.id} r={r} bodies={bodies} />
               ))}
             </ul>
           )}
@@ -51,7 +52,7 @@ export function RegulationsSection({ regulations, loading }: { regulations: Regu
               <summary>Repealed ({repealed.length})</summary>
               <ul className="role-list">
                 {repealed.map((r) => (
-                  <RegulationItem key={r.id} r={r} />
+                  <RegulationItem key={r.id} r={r} bodies={bodies} />
                 ))}
               </ul>
             </details>
@@ -62,7 +63,9 @@ export function RegulationsSection({ regulations, loading }: { regulations: Regu
   );
 }
 
-function RegulationItem({ r }: { r: Regulation }) {
+function RegulationItem({ r, bodies }: { r: Regulation; bodies: Body[] }) {
+  const maker = bodies.find((b) => b.id === r.body_id);
+  const bound = maker ? bodyAndBelow(maker.id, bodies).filter((id) => id !== maker.id) : [];
   const [open, setOpen] = useState(false);
   const current = r.versions[0];
   return (
@@ -79,6 +82,12 @@ function RegulationItem({ r }: { r: Regulation }) {
           {open ? "Hide text" : "Read"}
         </button>
       </div>
+      {maker && (
+        <p className="role-perms">
+          Made by {maker.name}. Binds {maker.name}
+          {bound.length ? ` and ${bound.map((id) => bodies.find((b) => b.id === id)?.name).join(", ")}` : ""}.
+        </p>
+      )}
       {open && current && (
         <>
           <Markdown>{current.text}</Markdown>
