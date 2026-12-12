@@ -12,7 +12,7 @@ inputs:
     required: true
   outcome:
     description: >-
-      The job's result so far. Pass `${{ job.status }}`. Required so a build
+      The job's result so far: pass the job.status expression. Required so a build
       that broke before any test ran can't be reported as passing.
     required: true
   check:
