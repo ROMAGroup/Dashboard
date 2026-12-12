@@ -3,7 +3,9 @@ import { Gavel, Plus, Users } from "lucide-react";
 import { api, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { daysUntil } from "../lib/dates";
-import type { Body, Motion, MotionKind, PositionDef, VoteChoice } from "../types";
+import type { Body, Motion, MotionKind, PositionDef, Regulation, VoteChoice } from "../types";
+import { Markdown } from "../components/Markdown";
+import { Changes } from "./Regulations";
 import { Section } from "../components/Page";
 import { Avatar, Badge, Button, ConfirmButton, Empty, ErrorNote, Field, Skeleton, toast } from "../components/ui";
 
@@ -28,7 +30,7 @@ export function bodyMembers(body: Body, positions: PositionDef[]) {
   return [...ids];
 }
 
-export function MotionsSection({ bodies, positions }: { bodies: Body[]; positions: PositionDef[] }) {
+export function MotionsSection({ bodies, positions, regulations }: { bodies: Body[]; positions: PositionDef[]; regulations: Regulation[] }) {
   const { me, can } = useApp();
   const { data, loading } = useQuery<{ motions: Motion[] }>("/motions");
   const [proposing, setProposing] = useState(false);
@@ -50,7 +52,7 @@ export function MotionsSection({ bodies, positions }: { bodies: Body[]; position
     >
       {proposing && (
         <div className="inline-panel">
-          <MotionForm bodies={proposable} positions={positions} onDone={() => setProposing(false)} />
+          <MotionForm bodies={proposable} positions={positions} regulations={regulations} onDone={() => setProposing(false)} />
         </div>
       )}
       {loading && !data ? (
@@ -62,7 +64,7 @@ export function MotionsSection({ bodies, positions }: { bodies: Body[]; position
       ) : (
         <ul className="role-list">
           {live.map((m) => (
-            <MotionItem key={m.id} m={m} bodies={bodies} positions={positions} />
+            <MotionItem key={m.id} m={m} bodies={bodies} positions={positions} regulations={regulations} />
           ))}
         </ul>
       )}
@@ -71,7 +73,7 @@ export function MotionsSection({ bodies, positions }: { bodies: Body[]; position
           <summary>Decided ({decided.length})</summary>
           <ul className="role-list">
             {decided.map((m) => (
-              <MotionItem key={m.id} m={m} bodies={bodies} positions={positions} />
+              <MotionItem key={m.id} m={m} bodies={bodies} positions={positions} regulations={regulations} />
             ))}
           </ul>
         </details>
@@ -80,20 +82,26 @@ export function MotionsSection({ bodies, positions }: { bodies: Body[]; position
   );
 }
 
-function effectText(m: Motion, positions: PositionDef[], userName: (id: number) => string) {
+function effectText(m: Motion, positions: PositionDef[], regulations: Regulation[], userName: (id: number) => string) {
   const seat = positions.find((p) => p.key === m.position_key)?.name ?? m.position_key;
+  const reg = regulations.find((r) => r.id === m.regulation_id);
+  const rn = reg ? `R-${reg.number} ${reg.title}` : "a regulation";
+  if (m.kind === "adopt") return `Adopts a new regulation, "${m.reg_title}". Needs two thirds yes.`;
+  if (m.kind === "amend") return `Changes ${rn} from version ${m.reg_base_version}${reg && m.reg_title !== reg.title ? `, renaming it "${m.reg_title}"` : ""}. Needs two thirds yes.`;
+  if (m.kind === "repeal") return `Repeals ${rn}. Needs two thirds yes.`;
   if (m.kind === "appoint" && m.user_id) return `Gives ${userName(m.user_id)} a seat as ${seat}.`;
   if (m.kind === "remove" && m.user_id) return `Ends ${userName(m.user_id)}'s term as ${seat}.`;
   return null;
 }
 
-function MotionItem({ m, bodies, positions }: { m: Motion; bodies: Body[]; positions: PositionDef[] }) {
+function MotionItem({ m, bodies, positions, regulations }: { m: Motion; bodies: Body[]; positions: PositionDef[]; regulations: Regulation[] }) {
   const { me, userName } = useApp();
   const act = useMutation();
   const body = bodies.find((b) => b.id === m.body_id);
   const mine = m.votes.find((v) => v.user_id === me.id)?.choice;
   const left = m.closes_at ? daysUntil(new Date(m.closes_at)) : null;
-  const effect = effectText(m, positions, userName);
+  const effect = effectText(m, positions, regulations, userName);
+  const base = regulations.find((r) => r.id === m.regulation_id)?.versions.find((v) => v.version === m.reg_base_version);
   const voted = m.votes.length;
   const cast = (choice: VoteChoice) =>
     act.run(() => api.post(`/motions/${m.id}/vote`, { choice })).then((r) => r && toast(`Voted ${CHOICE_LABEL[choice].toLowerCase()}`));
@@ -111,6 +119,12 @@ function MotionItem({ m, bodies, positions }: { m: Motion; bodies: Body[]; posit
       </p>
       {effect && <p className="role-desc">{effect}</p>}
       {m.text && <p className="motion-text">{m.text}</p>}
+      {m.reg_text && (
+        <details className="past-terms">
+          <summary>{m.kind === "amend" ? "Proposed changes" : "Proposed text"}</summary>
+          {m.kind === "amend" && base ? <Changes before={base.text} after={m.reg_text} /> : <Markdown>{m.reg_text}</Markdown>}
+        </details>
+      )}
       {m.status === "open" && (
         <>
           <p className="role-perms num">
@@ -162,7 +176,7 @@ function MotionItem({ m, bodies, positions }: { m: Motion; bodies: Body[]; posit
   );
 }
 
-function MotionForm({ bodies, positions, onDone }: { bodies: Body[]; positions: PositionDef[]; onDone: () => void }) {
+function MotionForm({ bodies, positions, regulations, onDone }: { bodies: Body[]; positions: PositionDef[]; regulations: Regulation[]; onDone: () => void }) {
   const { users, userName } = useApp();
   const [bodyId, setBodyId] = useState(String(bodies[0]?.id ?? ""));
   const [kind, setKind] = useState<MotionKind>("general");
@@ -172,6 +186,17 @@ function MotionForm({ bodies, positions, onDone }: { bodies: Body[]; positions: 
   const [who, setWho] = useState("");
   const [term, setTerm] = useState("");
   const [membersOnly, setMembersOnly] = useState(false);
+  const [regId, setRegId] = useState("");
+  const [regTitle, setRegTitle] = useState("");
+  const [regText, setRegText] = useState("");
+  const inForce = regulations.filter((r) => r.status === "in_force");
+  const isReg = kind === "adopt" || kind === "amend" || kind === "repeal";
+  const chooseReg = (id: string) => {
+    setRegId(id);
+    const r = inForce.find((x) => String(x.id) === id);
+    setRegTitle(r?.title ?? "");
+    setRegText(r?.versions[0]?.text ?? "");
+  };
   const m = useMutation();
   const seats = positions.filter((p) => p.body_id === Number(bodyId) && !p.archived);
   const terms = seats.flatMap((p) => p.holders.map((t) => ({ id: t.id, label: `${userName(t.user_id)}, ${p.name}` })));
@@ -186,7 +211,10 @@ function MotionForm({ bodies, positions, onDone }: { bodies: Body[]; positions: 
         position_key: kind === "appoint" ? seat : null,
         user_id: kind === "appoint" ? Number(who) : null,
         term_id: kind === "remove" ? Number(term) : null,
-        visibility: membersOnly ? "body" : "studio",
+        regulation_id: kind === "amend" || kind === "repeal" ? Number(regId) : null,
+        reg_title: kind === "adopt" || kind === "amend" ? regTitle : null,
+        reg_text: kind === "adopt" || kind === "amend" ? regText : null,
+        visibility: membersOnly && !isReg ? "body" : "studio",
         open,
       }),
     );
@@ -215,6 +243,9 @@ function MotionForm({ bodies, positions, onDone }: { bodies: Body[]; positions: 
               <option value="general">A decision</option>
               <option value="appoint">Give someone a seat</option>
               <option value="remove">End someone's term (needs two thirds)</option>
+              <option value="adopt">Adopt a regulation (needs two thirds)</option>
+              {inForce.length > 0 && <option value="amend">Change a regulation (needs two thirds)</option>}
+              {inForce.length > 0 && <option value="repeal">Repeal a regulation (needs two thirds)</option>}
             </select>
           )}
         </Field>
@@ -269,10 +300,38 @@ function MotionForm({ bodies, positions, onDone }: { bodies: Body[]; positions: 
           )}
         </Field>
       )}
-      <label className="check">
-        <input type="checkbox" checked={membersOnly} onChange={(e) => setMembersOnly(e.target.checked)} />
-        <span>Only the body's members can see it</span>
-      </label>
+      {(kind === "amend" || kind === "repeal") && (
+        <Field label="Regulation">
+          {(id) => (
+            <select id={id} required value={regId} onChange={(e) => chooseReg(e.target.value)}>
+              <option value="">Choose a regulation</option>
+              {inForce.map((r) => (
+                <option key={r.id} value={r.id}>
+                  R-{r.number} {r.title}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      )}
+      {(kind === "adopt" || (kind === "amend" && regId)) && (
+        <>
+          <Field label="Regulation title">
+            {(id) => <input id={id} required maxLength={120} value={regTitle} onChange={(e) => setRegTitle(e.target.value)} placeholder="Crunch limit" />}
+          </Field>
+          <Field label={kind === "amend" ? "Its new text" : "Its text"} hint="The whole rule as it will read. You can use Markdown, like **bold** and lists.">
+            {(id) => <textarea id={id} required rows={8} maxLength={20000} value={regText} onChange={(e) => setRegText(e.target.value)} />}
+          </Field>
+        </>
+      )}
+      {isReg ? (
+        <p className="muted">Regulations are for the whole studio, so everyone can see this motion.</p>
+      ) : (
+        <label className="check">
+          <input type="checkbox" checked={membersOnly} onChange={(e) => setMembersOnly(e.target.checked)} />
+          <span>Only the body's members can see it</span>
+        </label>
+      )}
       <ErrorNote>{m.error}</ErrorNote>
       <div className="form-actions">
         <Button type="submit" variant="primary" busy={m.busy}>

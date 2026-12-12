@@ -109,6 +109,36 @@ export interface Motion {
   outcome: string;
   votes: { user_id: number; choice: VoteChoice; at: string }[];
   can_vote: boolean;
+  /** What an adopt, amend or repeal motion changes. */
+  regulation_id: number | null;
+  reg_title: string | null;
+  /** The full proposed text (Markdown). */
+  reg_text: string | null;
+  /** The version an amendment or repeal was written against. */
+  reg_base_version: number | null;
+}
+
+export interface RegulationVersion {
+  version: number;
+  title: string;
+  /** Markdown. */
+  text: string;
+  motion_id: number;
+  motion_title: string;
+  effective_at: string;
+}
+
+/** One of the studio's numbered rules, shown as R-<number>. */
+export interface Regulation {
+  id: number;
+  number: number;
+  title: string;
+  status: "in_force" | "repealed";
+  adopted_at: string;
+  repealed_at: string | null;
+  repealed_by: number | null;
+  /** Newest first. */
+  versions: RegulationVersion[];
 }
 
 export interface Membership {
