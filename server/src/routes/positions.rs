@@ -366,13 +366,24 @@ pub async fn update(
     state
         .db
         .call(move |conn| {
-            let Pos { perms: old_perms, archived, .. } = position(conn, &key)?;
+            let Pos {
+                perms: old_perms,
+                archived,
+                body_id: old_body,
+                ..
+            } = position(conn, &key)?;
             if archived {
                 return Err(AppError::bad("Restore the position before changing it."));
             }
             // Can't weaken a position that is more powerful than you, either.
             ensure_holds(&user, &old_perms)?;
             check_body(conn, c.body_id)?;
+            // Moving a held seat into or out of a body changes its members,
+            // which after its first motion only a motion may do.
+            if old_body != c.body_id && held_count(conn, &key)? > 0 {
+                ensure_direct_allowed(conn, old_body)?;
+                ensure_direct_allowed(conn, c.body_id)?;
+            }
             if c.seats < held_count(conn, &key)? {
                 return Err(AppError::bad(
                     "More people hold it than that. End someone's term first.",
