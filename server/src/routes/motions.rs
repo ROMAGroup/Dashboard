@@ -331,6 +331,11 @@ pub struct MotionOut {
     /// Open ballot: everyone who can see the motion sees who voted how.
     votes: Vec<VoteOut>,
     can_vote: bool,
+    /// What an adopt, amend or repeal motion changes.
+    regulation_id: Option<i64>,
+    reg_title: Option<String>,
+    reg_text: Option<String>,
+    reg_base_version: Option<i64>,
 }
 
 struct Row {
@@ -348,10 +353,15 @@ struct Row {
     quorum_pct: Option<i64>,
     threshold_pct: Option<i64>,
     electorate: Vec<i64>,
+    regulation_id: Option<i64>,
+    reg_title: Option<String>,
+    reg_text: Option<String>,
+    reg_base_version: Option<i64>,
 }
 
 const ROW_COLS: &str = "id, body_id, title, kind, position_key, user_id, term_id, proposer_id,
-     visibility, status, closes_at, quorum_pct, threshold_pct, electorate";
+     visibility, status, closes_at, quorum_pct, threshold_pct, electorate,
+     regulation_id, reg_title, reg_text, reg_base_version";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -369,6 +379,10 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         quorum_pct: r.get(11)?,
         threshold_pct: r.get(12)?,
         electorate: serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or_default(),
+        regulation_id: r.get(14)?,
+        reg_title: r.get(15)?,
+        reg_text: r.get(16)?,
+        reg_base_version: r.get(17)?,
     })
 }
 
@@ -595,8 +609,86 @@ fn apply(tx: &Transaction, m: &Row) -> AppResult<Result<(), String>> {
             )?;
             Ok(Ok(()))
         }
+        "adopt" | "amend" | "repeal" => crate::routes::regulations::apply(
+            tx,
+            m.id,
+            &m.kind,
+            m.regulation_id,
+            m.reg_title.as_deref(),
+            m.reg_text.as_deref(),
+            m.reg_base_version,
+        ),
         _ => Ok(Ok(())),
     }
+}
+
+/// (regulation_id, title, text, base version) an adopt, amend or repeal motion carries.
+type RegChange = (Option<i64>, Option<String>, Option<String>, Option<i64>);
+
+/// The longest regulation text, in characters.
+pub const MAX_REG_TEXT: usize = 20_000;
+
+fn clean_reg_title(t: &str) -> AppResult<String> {
+    let t = t.trim().to_string();
+    if t.is_empty() || t.chars().count() > 120 || t.chars().any(char::is_control) {
+        return Err(AppError::bad(
+            "Give the regulation a title of up to 120 characters.",
+        ));
+    }
+    Ok(t)
+}
+
+fn clean_reg_text(t: Option<&str>) -> AppResult<String> {
+    let t: String = t
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect();
+    if t.is_empty() {
+        return Err(AppError::bad("Write the regulation's text."));
+    }
+    if t.chars().count() > MAX_REG_TEXT {
+        return Err(AppError::bad(
+            "A regulation can be up to 20,000 characters.",
+        ));
+    }
+    Ok(t)
+}
+
+/// Checks what an adopt, amend or repeal motion would change, as it is now.
+fn regulation_change(conn: &Connection, input: &MotionInput) -> AppResult<RegChange> {
+    if input.kind == "adopt" {
+        let title = clean_reg_title(input.reg_title.as_deref().unwrap_or(""))?;
+        let text = clean_reg_text(input.reg_text.as_deref())?;
+        return Ok((None, Some(title), Some(text), None));
+    }
+    let Some(rid) = input.regulation_id else {
+        return Err(AppError::bad("Choose the regulation."));
+    };
+    let found: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT r.title, r.status, (SELECT MAX(version) FROM regulation_versions WHERE regulation_id = r.id)
+             FROM regulations r WHERE r.id = ?1",
+            [rid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((title, status, version)) = found else {
+        return Err(AppError::bad("That regulation doesn't exist."));
+    };
+    if status != "in_force" {
+        return Err(AppError::bad("That regulation has been repealed."));
+    }
+    if input.kind == "repeal" {
+        return Ok((Some(rid), None, None, Some(version)));
+    }
+    let title = match input.reg_title.as_deref() {
+        Some(t) if !t.trim().is_empty() => clean_reg_title(t)?,
+        _ => title,
+    };
+    let text = clean_reg_text(input.reg_text.as_deref())?;
+    Ok((Some(rid), Some(title), Some(text), Some(version)))
 }
 
 fn to_out(conn: &Connection, user: &CurrentUser, m: Row) -> AppResult<MotionOut> {
@@ -671,6 +763,10 @@ fn to_out(conn: &Connection, user: &CurrentUser, m: Row) -> AppResult<MotionOut>
         outcome,
         votes,
         can_vote,
+        regulation_id: m.regulation_id,
+        reg_title: m.reg_title,
+        reg_text: m.reg_text,
+        reg_base_version: m.reg_base_version,
     })
 }
 
@@ -710,6 +806,14 @@ pub struct MotionInput {
     user_id: Option<i64>,
     #[serde(default)]
     term_id: Option<i64>,
+    #[serde(default)]
+    regulation_id: Option<i64>,
+    /// The regulation's title (adopt; optional for amend).
+    #[serde(default)]
+    reg_title: Option<String>,
+    /// The regulation's full new text (adopt, amend).
+    #[serde(default)]
+    reg_text: Option<String>,
     #[serde(default = "studio")]
     visibility: String,
     /// Open voting at once instead of keeping a draft.
@@ -773,6 +877,7 @@ pub async fn create(
                     .flatten()
                     .unwrap_or(false))
             };
+            let mut reg: RegChange = (None, None, None, None);
             let (position_key, user_id, term_id) = match input.kind.as_str() {
                 "general" => (None, None, None),
                 "appoint" => {
@@ -813,14 +918,21 @@ pub async fn create(
                     (Some(key), Some(uid), Some(term))
                 }
                 "adopt" | "amend" | "repeal" => {
-                    return Err(AppError::bad("Regulations aren't available yet."));
+                    if input.visibility != "studio" {
+                        return Err(AppError::bad(
+                            "Regulations are for the whole studio, so motions about them are too.",
+                        ));
+                    }
+                    reg = regulation_change(conn, &input)?;
+                    (None, None, None)
                 }
                 _ => return Err(AppError::bad("Unknown kind of motion.")),
             };
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO motions (body_id, title, text, kind, position_key, user_id, term_id, proposer_id, visibility, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO motions (body_id, title, text, kind, position_key, user_id, term_id, proposer_id, visibility, created_at,
+                   regulation_id, reg_title, reg_text, reg_base_version)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     input.body_id,
                     title,
@@ -831,7 +943,11 @@ pub async fn create(
                     term_id,
                     user.id,
                     input.visibility,
-                    now()
+                    now(),
+                    reg.0,
+                    reg.1,
+                    reg.2,
+                    reg.3
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -864,7 +980,7 @@ fn open_in(tx: &Transaction, user: &CurrentUser, id: i64) -> AppResult<()> {
             "This body has no members yet, so nobody can vote. Fill its seats first.",
         ));
     }
-    let threshold = if m.kind == "remove" {
+    let threshold = if matches!(m.kind.as_str(), "remove" | "adopt" | "amend" | "repeal") {
         threshold.max(TWO_THIRDS)
     } else {
         threshold

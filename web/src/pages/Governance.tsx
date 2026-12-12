@@ -3,8 +3,9 @@ import { Archive, ArchiveRestore, Landmark, Plus, UserPlus } from "lucide-react"
 import { api, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { daysUntil } from "../lib/dates";
-import type { Body, Permission, PermissionDef, PositionDef, RoleDef, Term } from "../types";
+import type { Body, Permission, Regulation, PermissionDef, PositionDef, RoleDef, Term } from "../types";
 import { BodiesSection, MotionsSection } from "./Motions";
+import { RegulationsSection } from "./Regulations";
 import { PageHeader, Section } from "../components/Page";
 import { Avatar, Badge, Button, ConfirmButton, Empty, ErrorNote, Field, Skeleton, toast } from "../components/ui";
 
@@ -20,6 +21,8 @@ export function Governance() {
   const perms = useQuery<{ roles: RoleDef[]; permissions: PermissionDef[] }>("/roles").data?.permissions ?? [];
   const bodiesQ = useQuery<{ bodies: Body[] }>("/bodies");
   const bodies = bodiesQ.data?.bodies ?? [];
+  const regsQ = useQuery<{ regulations: Regulation[] }>("/regulations");
+  const regulations = regsQ.data?.regulations ?? [];
   const [creating, setCreating] = useState(false);
   const positions = data?.positions ?? [];
   const active = positions.filter((p) => !p.archived);
@@ -28,7 +31,7 @@ export function Governance() {
     <div className="page narrow">
       <PageHeader
         title="Governance"
-        lead="Who holds which position, and what the studio's bodies are voting on. A position can come with extra permissions, which its holders have for as long as they hold it."
+        lead="Who holds which position, what the studio's bodies are voting on, and the studio's regulations. A position can come with extra permissions, which its holders have for as long as they hold it."
         actions={
           can("governance.manage") &&
           !creating && (
@@ -43,7 +46,8 @@ export function Governance() {
           <PositionForm perms={perms} bodies={bodies} onDone={() => setCreating(false)} />
         </div>
       )}
-      <MotionsSection bodies={bodies} positions={positions} />
+      <MotionsSection bodies={bodies} positions={positions} regulations={regulations} />
+      <RegulationsSection regulations={regulations} loading={regsQ.loading && !regsQ.data} />
       <BodiesSection bodies={bodies} positions={positions} loading={bodiesQ.loading && !bodiesQ.data} />
       <Section title="Positions">
         {loading && !data ? (

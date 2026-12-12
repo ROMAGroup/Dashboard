@@ -42,6 +42,16 @@ Some positions are seats on a **body**, such as the *Board*. The people holding 
 
 If the votes tie, the studio lead's own vote decides. If they didn't vote, a tie fails.
 
+## Regulations
+
+Regulations are the studio's own written rules, numbered *R-1*, *R-2* and so on. Everyone can read them under **Governance > Regulations**: pick **Read** to see a rule's current text and the motion that made it.
+
+![A regulation and its earlier version](../../public/guide/governance-regulation.png)
+
+- **Nobody edits a regulation directly.** A body adopts, changes or repeals one by passing a motion, and that always needs two thirds yes. Choose **Adopt a regulation**, **Change a regulation** or **Repeal a regulation** when you propose a motion. To change one, you edit its whole text; voters see your changes highlighted.
+- **Every version is kept.** **Earlier versions** shows what each change added (underlined) and removed (struck through), when, and which motion did it. A repealed rule moves to **Repealed** with all its versions.
+- **If two changes compete**, the first to pass wins. The other fails, because it was written against a version that no longer stands. Propose it again against the new text.
+
 ## Your own calendar app
 
 Under **Settings > Calendar** you can make a private link that shows the studio's meetings, events, milestones and deadlines in Google Calendar, Apple Calendar or Outlook. Keep the link private, like a password.

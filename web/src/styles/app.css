@@ -4186,3 +4186,40 @@ details[open] > summary.suite-head::after {
 .agents-table td.num .cell-sub {
   white-space: nowrap;
 }
+
+.regulation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.reg-number {
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.diff {
+  font-size: var(--t-md);
+  white-space: pre-wrap;
+  max-width: 68ch;
+  margin-top: var(--s-2);
+}
+
+.diff ins {
+  text-decoration: none;
+  background: color-mix(in oklch, var(--good) 18%, transparent);
+  border-bottom: 2px solid var(--good);
+}
+
+.diff del {
+  color: var(--text-3);
+  background: color-mix(in oklch, var(--bad) 12%, transparent);
+  text-decoration: line-through;
+}
+
+.versions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin-top: var(--s-2);
+}
