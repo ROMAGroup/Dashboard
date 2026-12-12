@@ -81,6 +81,17 @@ not a record visibility and stays text.
   members, and history names them only as "A members-only motion". A body's
   founding members are appointed directly; after its first motion opens,
   its seats change only by motion (stepping down is always allowed).
+- Regulations (`regulations`, `regulation_versions`;
+  `routes/regulations.rs`) are the studio's numbered rules (R-1, R-2...),
+  readable by everyone signed in. There is no write endpoint: an adopt,
+  amend or repeal motion carries the full new text (`reg_title`, `reg_text`)
+  and the version it was written against (`reg_base_version`), needs at
+  least two thirds, is always studio-wide, and `regulations::apply` adds the
+  version or marks the rule repealed in the transaction that records the
+  result. An amendment whose base is no longer current fails rather than
+  overwrite a newer version. Numbers are never reused; versions are never
+  changed or deleted. The page shows word-level changes between versions
+  (`web/src/lib/diff.ts`).
 - Visibility: `studio` (everyone) or `team` (that team's members and admins).
   Health projects can also be `public` (readable without signing in).
   `auth::visibility_sql` is the single filter used by every read path.

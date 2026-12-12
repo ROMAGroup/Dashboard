@@ -6,6 +6,7 @@ pub mod entries;
 pub mod info_types;
 pub mod motions;
 pub mod positions;
+pub mod regulations;
 pub mod roles;
 pub mod teams;
 pub mod users;
@@ -68,6 +69,7 @@ pub fn api() -> Router<AppState> {
         .route("/motions/{id}/open", post(motions::open))
         .route("/motions/{id}/withdraw", post(motions::withdraw))
         .route("/motions/{id}/vote", post(motions::vote))
+        .route("/regulations", get(regulations::list))
         .route("/teams", get(teams::list).post(teams::create))
         .route("/teams/{id}", put(teams::update).delete(teams::remove))
         .route("/teams/{id}/members", put(teams::set_member))

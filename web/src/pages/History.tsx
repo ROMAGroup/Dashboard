@@ -59,6 +59,12 @@ export function describeAction(a: Activity): string {
       return "passed";
     case "motion.failed":
       return "failed";
+    case "regulation.adopted":
+      return "adopted";
+    case "regulation.amended":
+      return a.detail ? `amended to ${a.detail}:` : "amended";
+    case "regulation.repealed":
+      return "repealed";
     case "google.sync":
       return `synced Google Calendar: ${a.detail}`;
     default:
@@ -70,7 +76,7 @@ export function describeAction(a: Activity): string {
 function actorless(a: Activity) {
   if (a.action.startsWith("google")) return "Google Calendar";
   if (a.action === "motion.passed" || a.action === "motion.failed") return "The motion";
-  if (a.action.startsWith("position.")) return "A vote";
+  if (a.action.startsWith("position.") || a.action.startsWith("regulation.")) return "A vote";
   return "Someone";
 }
 
