@@ -18,6 +18,7 @@ import { Teams, TeamPage } from "./pages/Teams";
 import { Settings } from "./pages/Settings";
 import { Search } from "./pages/Search";
 import { Projects, ProjectPage } from "./pages/Projects";
+import { Governance } from "./pages/Governance";
 import { Help } from "./pages/Help";
 
 export function App() {
@@ -57,6 +58,7 @@ export function App() {
           <Route path="/info" element={<InfoPage />} />
           <Route path="/info/:typeId" element={<InfoPage />} />
           <Route path="/history" element={<History />} />
+          <Route path="/governance" element={<Governance />} />
           <Route path="/teams" element={<Teams />} />
           <Route path="/teams/:id" element={<TeamPage />} />
           <Route path="/projects" element={<Projects />} />

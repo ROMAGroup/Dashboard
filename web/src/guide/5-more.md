@@ -21,6 +21,14 @@ Once the basics feel easy.
 
 ![History](../../public/guide/history.png)
 
+## Positions
+
+**Governance** in the left menu lists the studio's positions, such as *Studio lead* or *Art director*, and who holds each one. Some positions come with extra things their holders may do, on top of their role, for as long as they hold the seat. When a term is about to end, it says so in orange. **Earlier holders** shows everyone who held it before and why their term ended.
+
+![Governance](../../public/guide/governance.png)
+
+The positions you hold are also listed under **Settings > Your account**.
+
 ## Your own calendar app
 
 Under **Settings > Calendar** you can make a private link that shows the studio's meetings, events, milestones and deadlines in Google Calendar, Apple Calendar or Outlook. Keep the link private, like a password.

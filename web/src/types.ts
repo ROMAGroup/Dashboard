@@ -12,7 +12,9 @@ export type Permission =
   | "info_types.manage"
   | "integrations.manage"
   | "projects.manage"
-  | "data.export";
+  | "data.export"
+  | "governance.manage"
+  | "governance.appoint";
 
 export interface RoleDef {
   key: string;
@@ -30,6 +32,38 @@ export interface PermissionDef {
   description: string;
 }
 
+/** A position someone holds now. */
+export interface HeldPosition {
+  key: string;
+  name: string;
+}
+
+/** One person's time in a position. */
+export interface Term {
+  id: number;
+  user_id: number;
+  started_at: string;
+  /** When it runs out by itself, if it does. */
+  ends_at: string | null;
+  /** When it ended; null while held. */
+  ended_at: string | null;
+  how: "appointed" | "motion";
+  end_reason: string;
+}
+
+/** A named seat people hold for a term. */
+export interface PositionDef {
+  key: string;
+  name: string;
+  description: string;
+  seats: number;
+  permissions: Permission[];
+  term_days: number | null;
+  archived: boolean;
+  holders: Term[];
+  past: Term[];
+}
+
 export interface Membership {
   team_id: number;
   role: "lead" | "member";
@@ -43,8 +77,12 @@ export interface Me {
   /** Role key; see RoleDef. */
   role: string;
   role_name: string;
+  /** The role's permissions plus those of every position held now. */
   permissions: Permission[];
+  /** Only the role's. */
+  role_permissions: Permission[];
   teams: Membership[];
+  positions: HeldPosition[];
 }
 
 export interface User {
@@ -56,6 +94,7 @@ export interface User {
   disabled: boolean;
   last_login_at: string | null;
   created_at: string;
+  positions: HeldPosition[];
 }
 
 export interface Team {

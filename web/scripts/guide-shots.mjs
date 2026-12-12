@@ -70,6 +70,7 @@ const SHOTS = [
   },
   { name: "history", run: (p) => go(p, "/history") },
   { name: "teams", run: (p) => go(p, "/teams") },
+  { name: "governance", run: (p) => go(p, "/governance") },
   { name: "settings-people", run: (p) => go(p, "/settings/people") },
   { name: "settings-roles", run: (p) => go(p, "/settings/roles") },
   { name: "settings-calendar", run: (p) => go(p, "/settings/integrations") },

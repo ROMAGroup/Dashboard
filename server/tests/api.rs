@@ -1081,3 +1081,313 @@ async fn lists_show_each_monitors_newest_readings_oldest_first() {
     assert_eq!(small["readings"].as_array().unwrap().len(), 1);
     assert_eq!(small["status"], "ok");
 }
+
+#[tokio::test]
+async fn positions_add_permissions_while_held_and_keep_every_term() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
+    let mut a = admin(&app).await;
+    let mut m = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun = me(&mut m).await["id"].as_i64().unwrap();
+
+    // Everyone sees the positions; the studio lead is the first one.
+    let r = m.get("/api/positions").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["positions"][0]["key"], "studio-lead");
+
+    // Only people who manage governance create positions.
+    let art = json!({ "name": "Art director", "seats": 1,
+                      "permissions": ["entries.view_all", "teams.manage"], "term_days": 365 });
+    assert_eq!(
+        m.post("/api/positions", art.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let r = a.post("/api/positions", art).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["key"], "art-director");
+
+    // Appointing needs governance.appoint.
+    assert_eq!(
+        m.post(
+            "/api/positions/art-director/terms",
+            json!({ "user_id": jun })
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    let r = a
+        .post(
+            "/api/positions/art-director/terms",
+            json!({ "user_id": jun }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let term = r.body["id"].as_i64().unwrap();
+
+    // While held, the seat's permissions add to the member role's.
+    let who = me(&mut m).await;
+    let perms: Vec<&str> = who["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    assert!(perms.contains(&"entries.view_all") && perms.contains(&"teams.manage"));
+    assert!(perms.contains(&"entries.create"), "the role's stay");
+    assert_eq!(who["positions"][0]["name"], "Art director");
+    assert_eq!(
+        m.post("/api/teams", json!({ "name": "Art", "kind": "team" }))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let users = m.get("/api/users").await.body;
+    let row = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["id"] == jun)
+        .unwrap();
+    assert_eq!(row["positions"][0]["key"], "art-director");
+
+    // One seat: a second person, or the same one again, is refused.
+    let mut v = invite(&mut a, "viewer", "Remy", "remy@studio.example").await;
+    let remy = me(&mut v).await["id"].as_i64().unwrap();
+    for uid in [jun, remy] {
+        assert_eq!(
+            a.post(
+                "/api/positions/art-director/terms",
+                json!({ "user_id": uid })
+            )
+            .await
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    // Ending the term takes the permissions away and keeps the record.
+    let r = a
+        .post(
+            &format!("/api/positions/art-director/terms/{term}/end"),
+            json!({ "reason": "Moved to design" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let who = me(&mut m).await;
+    assert!(
+        !who["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "teams.manage")
+    );
+    let list = m.get("/api/positions").await.body;
+    let art = list["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "art-director")
+        .unwrap()
+        .clone();
+    assert_eq!(art["holders"].as_array().unwrap().len(), 0);
+    assert_eq!(art["past"][0]["end_reason"], "Moved to design");
+    // Ending it again is refused; history shows every step to everyone.
+    assert_eq!(
+        a.post(
+            &format!("/api/positions/art-director/terms/{term}/end"),
+            json!({})
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    let hist = v.get("/api/activity").await.body.to_string();
+    for action in ["position.created", "position.appointed", "position.ended"] {
+        assert!(hist.contains(action), "{action} in history");
+    }
+
+    // A term that runs out ends by itself.
+    let r = a
+        .post(
+            "/api/positions/art-director/terms",
+            json!({ "user_id": remy }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(
+        me(&mut v).await["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "teams.manage")
+    );
+    state
+        .db
+        .call(|c| {
+            c.execute(
+                "UPDATE position_terms SET ends_at = '2000-01-01T00:00:00Z' WHERE ended_at IS NULL",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        me(&mut v).await["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p != "teams.manage")
+    );
+    // ...and frees the seat.
+    assert_eq!(
+        a.post(
+            "/api/positions/art-director/terms",
+            json!({ "user_id": jun })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn nobody_grants_through_a_position_what_they_lack() {
+    let app = app();
+    let mut a = admin(&app).await;
+    // A clerk manages and fills positions but doesn't manage people.
+    let r = a
+        .post(
+            "/api/roles",
+            json!({ "name": "Clerk",
+                    "permissions": ["governance.manage", "governance.appoint", "comments.add"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let mut c = invite(&mut a, "clerk", "Kit", "kit@studio.example").await;
+    let kit = me(&mut c).await["id"].as_i64().unwrap();
+
+    // Can't make a position that grants more than the clerk has...
+    assert_eq!(
+        c.post(
+            "/api/positions",
+            json!({ "name": "Chief", "permissions": ["people.manage"] })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    // ...nor appoint anyone, themselves included, to one an admin made.
+    let r = a
+        .post(
+            "/api/positions",
+            json!({ "name": "Chief", "permissions": ["people.manage"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(
+        c.post("/api/positions/chief/terms", json!({ "user_id": kit }))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    // ...nor edit or archive it.
+    assert_eq!(
+        c.put(
+            "/api/positions/chief",
+            json!({ "name": "Chief", "permissions": [] })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        c.post("/api/positions/chief/archive", json!({ "archived": true }))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    // A position within the clerk's own permissions is fine.
+    let r = c
+        .post(
+            "/api/positions",
+            json!({ "name": "Note taker", "permissions": ["comments.add"], "seats": 2 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(
+        c.post("/api/positions/note-taker/terms", json!({ "user_id": kit }))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    // Seats can't drop below the people holding them; a held position
+    // can't be archived.
+    let mut j = invite(&mut a, "viewer", "Jun", "jun@studio.example").await;
+    let jun = me(&mut j).await["id"].as_i64().unwrap();
+    assert_eq!(
+        c.post("/api/positions/note-taker/terms", json!({ "user_id": jun }))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        c.put(
+            "/api/positions/note-taker",
+            json!({ "name": "Note taker", "permissions": ["comments.add"], "seats": 1 })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        c.post(
+            "/api/positions/note-taker/archive",
+            json!({ "archived": true })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    // Bad input.
+    for bad in [
+        json!({ "name": "" }),
+        json!({ "name": "X", "seats": 0 }),
+        json!({ "name": "X", "term_days": 0 }),
+        json!({ "name": "X", "permissions": ["not.real"] }),
+    ] {
+        assert_eq!(
+            a.post("/api/positions", bad.clone()).await.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    // Deactivating someone frees their seats and keeps the terms.
+    let r = a
+        .put(
+            &format!("/api/users/{jun}"),
+            json!({ "name": "Jun", "role": "viewer", "disabled": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let list = a.get("/api/positions").await.body;
+    let nt = list["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "note-taker")
+        .unwrap()
+        .clone();
+    assert_eq!(nt["holders"].as_array().unwrap().len(), 1);
+    assert_eq!(nt["past"][0]["end_reason"], "Account deactivated");
+    // Deactivated people can't be appointed.
+    let r = a.post("/api/positions", json!({ "name": "Spare" })).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        a.post("/api/positions/spare/terms", json!({ "user_id": jun }))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+}

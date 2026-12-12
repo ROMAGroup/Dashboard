@@ -16,6 +16,14 @@ A role is a set of things someone is allowed to do. **Admin**, **Member** and **
 
 You can only give permissions you have yourself.
 
+## Positions and appointments
+
+A position is a seat someone holds for a while, like *Art director* or *Board member*. People who can manage positions add them under **Governance > New position**: give it a name, how many people can hold it at once, how long a term lasts (or no end), and what holders may do on top of their role.
+
+People who can appoint pick **Appoint someone** on a position, and **End term** to take someone out, with a reason that stays in the record. A term with a set length ends by itself. Terms are never deleted, and deactivating an account ends that person's terms.
+
+You can only make, change or fill a position that gives permissions you have yourself. A position nobody holds can be archived; its history stays.
+
 ## Teams
 
 **Teams** in the left menu lists every team. A team has members, a lead, and the tags it follows. Anything assigned to the team or tagged with a followed tag shows on the team's page.

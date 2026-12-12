@@ -55,6 +55,8 @@ pub async fn export(State(state): State<AppState>, user: CurrentUser) -> AppResu
                 "users": dump(conn, "users", &["password_hash", "calendar_token_hash"])?,
                 "teams": dump(conn, "teams", &[])?,
                 "team_members": dump(conn, "team_members", &[])?,
+                "positions": dump(conn, "positions", &[])?,
+                "position_terms": dump(conn, "position_terms", &[])?,
                 "info_types": dump(conn, "info_types", &[])?,
                 "entries": dump(conn, "entries", &[])?,
                 "entry_tags": dump(conn, "entry_tags", &[])?,

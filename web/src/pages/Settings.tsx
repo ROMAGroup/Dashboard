@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { NavLink, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
+import { Link, NavLink, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { Copy, Download, EllipsisVertical, KeyRound, Link2, Plus, RefreshCw, Trash2, UserPlus } from "lucide-react";
 import { api, clearCache, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
@@ -135,6 +135,11 @@ function Account() {
             </Field>
           </div>
           <Field label="Email" hint="Ask an admin to change it.">{(id) => <input id={id} value={me.email} readOnly />}</Field>
+          {me.positions.length > 0 && (
+            <p className="muted">
+              You hold {me.positions.map((p) => p.name).join(", ")}. See <Link to="/governance">Governance</Link>.
+            </p>
+          )}
           <ErrorNote>{profile.error}</ErrorNote>
           <div>
             <Button type="submit" busy={profile.busy}>
@@ -421,6 +426,7 @@ function People() {
                         <span className="strong">{u.name}</span>
                         {u.disabled && <Badge tone="muted">Deactivated</Badge>}
                         <span className="cell-sub">{u.email}</span>
+                        {u.positions.length > 0 && <span className="cell-sub">{u.positions.map((p) => p.name).join(", ")}</span>}
                       </span>
                     </span>
                   </td>

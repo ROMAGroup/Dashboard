@@ -27,6 +27,8 @@ pub struct UserOut {
     disabled: bool,
     last_login_at: Option<String>,
     created_at: String,
+    /// Positions held now.
+    positions: Vec<auth::HeldPosition>,
 }
 
 pub async fn list(
@@ -51,13 +53,20 @@ pub async fn list(
                         disabled: r.get(5)?,
                         last_login_at: r.get(6)?,
                         created_at: r.get(7)?,
+                        positions: vec![],
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
+            let mut held: std::collections::HashMap<i64, Vec<auth::HeldPosition>> =
+                std::collections::HashMap::new();
+            for (uid, p, _) in auth::held_positions(conn, None)? {
+                held.entry(uid).or_default().push(p);
+            }
             // Only admins see sign-in times.
             Ok(Json(
                 rows.into_iter()
                     .map(|mut u| {
+                        u.positions = held.remove(&u.id).unwrap_or_default();
                         if !admin {
                             u.last_login_at = None;
                         }
@@ -119,6 +128,29 @@ pub async fn update(
             )?;
             if input.disabled {
                 tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+                // A deactivated account frees its seats; the terms stay in
+                // the record, each ended with the reason.
+                let n = now();
+                let ended: Vec<String> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT p.name FROM position_terms t JOIN positions p ON p.key = t.position_key
+                         WHERE t.user_id = ?1 AND t.ended_at IS NULL AND (t.ends_at IS NULL OR t.ends_at > ?2)",
+                    )?;
+                    stmt.query_map(params![id, n], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?
+                };
+                tx.execute(
+                    "UPDATE position_terms SET ended_at = ?1, ended_by = ?2, end_reason = 'Account deactivated'
+                     WHERE user_id = ?3 AND ended_at IS NULL AND (ends_at IS NULL OR ends_at > ?1)",
+                    params![n, user.id, id],
+                )?;
+                for p in &ended {
+                    activity::log(
+                        &tx,
+                        Some(user.id),
+                        Act::studio("position.ended", p, format!("{name} (Account deactivated)")),
+                    )?;
+                }
             }
             let mut changes = vec![];
             if old_role != role {
