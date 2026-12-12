@@ -1874,3 +1874,87 @@ async fn regulations_change_only_by_passed_motions_and_keep_every_version() {
     assert!(hist.contains("regulation.adopted") && hist.contains("R-1 Crunch limit"));
     assert!(hist.contains("regulation.repealed"));
 }
+
+#[tokio::test]
+async fn a_voting_bodys_seats_cant_change_by_moving_positions() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut kit = invite(&mut a, "member", "Kit", "kit@studio.example").await;
+    let kit_id = me(&mut kit).await["id"].as_i64().unwrap();
+    let body = id_of(
+        &a.post("/api/bodies", json!({ "name": "Board", "kind": "board" }))
+            .await,
+    );
+    let seat = json!({ "name": "Board member", "seats": 3, "body_id": body });
+    assert_eq!(a.post("/api/positions", seat).await.status, StatusCode::OK);
+    let r = a
+        .post(
+            "/api/positions/board-member/terms",
+            json!({ "user_id": jun_id }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let jun_term = r.body["id"].as_i64().unwrap();
+    // The body starts voting: from now on its seats change by motion only.
+    let r = jun
+        .post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "Begin", "kind": "general", "open": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+    // Filling a position outside the body, then moving it in, would seat
+    // Kit without a motion.
+    assert_eq!(
+        a.post("/api/positions", json!({ "name": "Extra seat" }))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let r = a
+        .post(
+            "/api/positions/extra-seat/terms",
+            json!({ "user_id": kit_id }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = a
+        .put(
+            "/api/positions/extra-seat",
+            json!({ "name": "Extra seat", "body_id": body }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    let bodies = a.get("/api/bodies").await.body;
+    assert_eq!(bodies["bodies"][0]["members"], json!([jun_id]));
+
+    // Moving a held seat out of the body, to end its term directly, is
+    // refused too.
+    let r = a
+        .put(
+            "/api/positions/board-member",
+            json!({ "name": "Board member", "seats": 3 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert_eq!(
+        a.post(
+            &format!("/api/positions/board-member/terms/{jun_term}/end"),
+            json!({})
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    // Editing a held seat without moving it still works.
+    let r = a
+        .put(
+            "/api/positions/board-member",
+            json!({ "name": "Board member", "seats": 4, "body_id": body }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}
