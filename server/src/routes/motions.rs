@@ -853,6 +853,11 @@ fn open_in(tx: &Transaction, user: &CurrentUser, id: i64) -> AppResult<()> {
     if m.status != "draft" {
         return Err(AppError::bad("Voting has already opened."));
     }
+    // The proposer must still be allowed to propose there: a draft made
+    // while on the body can't be opened after leaving it.
+    if !user.can("governance.propose") && !members(tx, m.body_id)?.contains(&user.id) {
+        return Err(AppError::Forbidden);
+    }
     let (quorum, threshold, window): (i64, i64, i64) = tx.query_row(
         "SELECT quorum_pct, threshold_pct, window_days FROM bodies WHERE id = ?1",
         [m.body_id],
