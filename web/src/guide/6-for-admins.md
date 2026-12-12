@@ -40,6 +40,10 @@ Appoint the body's first members directly. Once it opens its first motion, its s
 
 **Settings > Info types** decides what details an **Info** item has, for example a "Tool" type with fields for licence, cost and owner.
 
+## Agent scores
+
+The **Agents** page fills in once two settings are made: the server's `AGENT_SCORES_REPOSITORY` names the AgentEvals repository, and AgentEvals' `DASHBOARD_URL` setting on GitHub names this Dashboard. After that, AgentEvals sends new scores every day. Only its daily run on its main branch can send them, so a pull request can't change the scores. Details: `docs/agent-scoreboard.md`.
+
 ## Google Calendar and exports
 
 - **Settings > Calendar** connects the studio's Google Calendar so meetings and events sync both ways (`docs/google-calendar.md` has the setup).

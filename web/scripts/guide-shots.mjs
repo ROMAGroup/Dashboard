@@ -77,6 +77,7 @@ const SHOTS = [
   { name: "settings-roles", run: (p) => go(p, "/settings/roles") },
   { name: "settings-calendar", run: (p) => go(p, "/settings/integrations") },
   { name: "health-list", run: (p) => go(p, "/projects") },
+  { name: "agents", run: (p) => go(p, "/agents") },
   { name: "health-project", run: (p) => go(p, "/projects/engine") },
   {
     name: "health-run",

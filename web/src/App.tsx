@@ -19,6 +19,7 @@ import { Settings } from "./pages/Settings";
 import { Search } from "./pages/Search";
 import { Projects, ProjectPage } from "./pages/Projects";
 import { Governance } from "./pages/Governance";
+import { Agents } from "./pages/Agents";
 import { Help } from "./pages/Help";
 
 export function App() {
@@ -59,6 +60,7 @@ export function App() {
           <Route path="/info/:typeId" element={<InfoPage />} />
           <Route path="/history" element={<History />} />
           <Route path="/governance" element={<Governance />} />
+          <Route path="/agents" element={<Agents />} />
           <Route path="/teams" element={<Teams />} />
           <Route path="/teams/:id" element={<TeamPage />} />
           <Route path="/projects" element={<Projects />} />

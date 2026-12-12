@@ -82,6 +82,16 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      # Load and run the GitHub Action itself, so a broken action.yml fails
+      # here and not in another repo's CI. A dry run sends nothing.
+      - name: report-action dry run
+        if: matrix.crate == 'dashboard-report'
+        uses: ./report-action
+        with:
+          server: https://dashboard.example.com
+          project: dashboard
+          outcome: ${{ job.status }}
+          dry-run: "true"
 
   web:
     needs: changes

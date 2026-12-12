@@ -466,3 +466,76 @@ export interface ProjectSettings {
   oidc_audience: string;
   ingest_url: string;
 }
+
+// Agent scoreboard (server/src/agents.rs, sent by AgentEvals)
+export type AgentPrState = "merged" | "closed" | "open";
+export type AgentCi = "success" | "failure" | "pending" | "none";
+
+export interface AgentGroup {
+  repo?: string;
+  agent: string;
+  model?: string;
+  prs: number;
+  merged: number;
+  closed_unmerged: number;
+  open: number;
+  held_up: number;
+  held_up_rate: number | null;
+  settled: number;
+  held_up_rate_settled: number | null;
+  reverted: number;
+  fixed_up: number;
+  merged_not_green: number;
+  merged_without_ci: number;
+  green_first_try_rate: number | null;
+  median_hours_to_merge: number | null;
+  median_lines_changed: number | null;
+  ci_minutes: number;
+  ci_minutes_per_merged: number | null;
+}
+
+export interface AgentPr {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  agent: string;
+  model: string;
+  task: string;
+  state: AgentPrState;
+  created_at: string;
+  merged_at: string | null;
+  hours_to_merge: number | null;
+  commits: number;
+  additions: number | null;
+  deletions: number | null;
+  changed_files: number | null;
+  ci: AgentCi;
+  ci_red_runs: number;
+  ci_minutes: number;
+  reverted_by: string;
+  fixups: number[];
+  held_up: boolean | null;
+  settled: boolean;
+}
+
+export interface AgentScoreboard {
+  schema: string;
+  generated_at: string;
+  org: string;
+  window_days: number;
+  repos: string[];
+  skipped_repos: string[];
+  settle_days: number;
+  groups: AgentGroup[];
+  by_repo: AgentGroup[];
+  prs: AgentPr[];
+  not_measured: string[];
+}
+
+export interface AgentScoresResponse {
+  configured: boolean;
+  received_at: string | null;
+  source: string | null;
+  scoreboard: AgentScoreboard | null;
+}

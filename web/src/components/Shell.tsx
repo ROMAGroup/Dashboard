@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Activity,
+  Bot,
   CalendarRange,
   ChevronDown,
   CircleGauge,
@@ -49,6 +50,7 @@ const NAV = [
   { to: "/timeline", label: "Timeline", icon: GanttChart },
   { to: "/calendar", label: "Calendar", icon: CalendarRange },
   { to: "/projects", label: "Software health", icon: Activity },
+  { to: "/agents", label: "Agents", icon: Bot },
   { to: "/governance", label: "Governance", icon: Landmark },
 ];
 const LIBRARY = [

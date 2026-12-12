@@ -114,6 +114,8 @@ pub fn api() -> Router<AppState> {
         .route("/admin/export", get(admin::export))
         // Software health (reads shared with /v1, plus management)
         .merge(crate::health::routes::api())
+        // Agent scoreboard (read only; AgentEvals sends it to /v1)
+        .merge(crate::agents::api())
 }
 
 async fn meta(State(state): State<AppState>) -> Json<Value> {

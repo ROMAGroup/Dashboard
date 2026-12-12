@@ -68,6 +68,9 @@ pub struct HealthConfig {
     pub github_owners: Vec<String>,
     /// Days to keep failure excerpts and diagnostic samples. Counts stay.
     pub detail_retention_days: u32,
+    /// The one repository (`owner/name`) whose scheduled `main` workflow may
+    /// send the agent scoreboard. None turns the upload off.
+    pub agent_scores_repo: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -220,6 +223,7 @@ impl Config {
                 })
                 .transpose()?
                 .unwrap_or(90),
+            agent_scores_repo: non_empty("AGENT_SCORES_REPOSITORY"),
         };
 
         Ok(Config {
@@ -264,6 +268,7 @@ impl Config {
                 oidc_jwks_url: "http://127.0.0.1:9/jwks".into(),
                 github_owners: vec![],
                 detail_retention_days: 90,
+                agent_scores_repo: None,
             },
         }
     }
