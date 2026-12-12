@@ -1,7 +1,7 @@
 //! Random tokens, password hashing and encryption of stored OAuth tokens.
 
 use argon2::Argon2;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chacha20poly1305::aead::{Aead, KeyInit};
@@ -66,24 +66,19 @@ pub fn validate_password(pw: &str) -> AppResult<()> {
 }
 
 pub fn hash_password(pw: &str) -> AppResult<String> {
-    let mut raw = [0u8; 16];
-    fill_random(&mut raw);
-    let salt =
-        SaltString::encode_b64(&raw).map_err(|e| AppError::internal(format!("salt: {e}")))?;
+    // Fresh 16-byte salt from the OS random source.
+    let mut salt = [0u8; 16];
+    fill_random(&mut salt);
     Argon2::default()
-        .hash_password(pw.as_bytes(), &salt)
+        .hash_password_with_salt(pw.as_bytes(), &salt)
         .map(|h| h.to_string())
         .map_err(|e| AppError::internal(format!("hash: {e}")))
 }
 
 pub fn verify_password(pw: &str, hash: &str) -> bool {
-    PasswordHash::new(hash)
-        .map(|parsed| {
-            Argon2::default()
-                .verify_password(pw.as_bytes(), &parsed)
-                .is_ok()
-        })
-        .unwrap_or(false)
+    Argon2::default()
+        .verify_password(pw.as_bytes(), hash)
+        .is_ok()
 }
 
 /// Spend the same time as a real check when the account does not exist.
@@ -99,7 +94,7 @@ pub fn encrypt(key: &[u8; 32], plaintext: &str) -> AppResult<String> {
     let mut nonce = [0u8; 24];
     fill_random(&mut nonce);
     let ct = cipher
-        .encrypt(XNonce::from_slice(&nonce), plaintext.as_bytes())
+        .encrypt(&XNonce::from(nonce), plaintext.as_bytes())
         .map_err(|_| AppError::internal("encrypt failed"))?;
     let mut out = nonce.to_vec();
     out.extend(ct);
@@ -114,9 +109,10 @@ pub fn decrypt(key: &[u8; 32], encoded: &str) -> AppResult<String> {
         return Err(AppError::internal("bad ciphertext"));
     }
     let (nonce, ct) = raw.split_at(24);
+    let nonce = XNonce::try_from(nonce).map_err(|_| AppError::internal("bad ciphertext"))?;
     let cipher = XChaCha20Poly1305::new(key.into());
     let pt = cipher
-        .decrypt(XNonce::from_slice(nonce), ct)
+        .decrypt(&nonce, ct)
         .map_err(|_| AppError::internal("decrypt failed; was DASHBOARD_SECRET_KEY changed?"))?;
     String::from_utf8(pt).map_err(|_| AppError::internal("bad plaintext"))
 }
@@ -148,6 +144,17 @@ mod tests {
         let mut raw = STANDARD.decode(&c).unwrap();
         *raw.last_mut().unwrap() ^= 1;
         assert!(decrypt(&key, &STANDARD.encode(raw)).is_err());
+    }
+
+    /// Made by the previous crate versions (argon2 0.5, chacha20poly1305
+    /// 0.10). Existing databases hold these, so they must keep working.
+    #[test]
+    fn data_from_older_versions_still_reads() {
+        let old_hash = "$argon2id$v=19$m=19456,t=2,p=1$wuv0My3oG3vragckZvvPWA$gVosp3eBy7DRnw6NIyr3WdPe/kQvChJeLbscEWDCQ5Q";
+        assert!(verify_password("old password from 0.5", old_hash));
+        assert!(!verify_password("old password from 0.4", old_hash));
+        let old_ct = "lqursaDN/EJix//gNpgQmulGHsf0T8MinE4VTz2OBDTX649fpMf5+Aq/TTQhSoLfX0tSdiJQyA==";
+        assert_eq!(decrypt(&[7u8; 32], old_ct).unwrap(), "old oauth token");
     }
 
     #[test]
