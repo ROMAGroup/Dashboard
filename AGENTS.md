@@ -53,7 +53,7 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 ## Layout
 | Path | What goes there |
 |------|-----------------|
-| `server/src/` | axum server: auth, roles, positions, entries, teams, history, ICS feed, Google sync. |
+| `server/src/` | axum server: auth, roles, positions, bodies and motions, entries, teams, history, ICS feed, Google sync. |
 | `server/migrations/` | SQL migrations, applied in order on start. Never edit a shipped one; add a new file. |
 | `server/src/health/` | Software health: policy, pure engine, badges, OIDC, store, `/v1` routes. See `docs/software-health.md`. |
 | `crates/` | `health-report` (report format, validation, sanitizing) and `dashboard-report` (CI uploader CLI). |

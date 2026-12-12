@@ -4096,3 +4096,63 @@ details[open] > summary.suite-head::after {
   flex-wrap: wrap;
   gap: 4px 12px;
 }
+
+.row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--s-3);
+}
+
+@media (max-width: 640px) {
+  .row-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.motion {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.motion-text {
+  font-size: var(--t-md);
+  white-space: pre-wrap;
+  max-width: 68ch;
+}
+
+.vote-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  font-size: var(--t-sm);
+}
+
+.decided {
+  margin-top: var(--s-3);
+}
+
+.decided > .role-list {
+  margin-top: var(--s-2);
+}
+
+.ballot-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 10px 14px;
+  font-size: var(--t-md);
+  color: var(--text);
+  text-decoration: none;
+  background: var(--surface);
+  transition: background var(--dur) var(--ease);
+}
+
+.ballot-row:hover {
+  background: var(--surface-2);
+}
+
+.ballot-row + * {
+  border-top: 1px solid var(--line);
+}

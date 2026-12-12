@@ -27,7 +27,20 @@ Once the basics feel easy.
 
 ![Governance](../../public/guide/governance.png)
 
-The positions you hold are also listed under **Settings > Your account**.
+The positions you hold are also listed under **Settings > Your account**. To give up a seat you hold, pick **Step down** next to your name.
+
+## Voting on motions
+
+Some positions are seats on a **body**, such as the *Board*. The people holding those seats are its members, and they decide things by voting on **motions**. Open motions are at the top of **Governance**. When one is waiting for your vote, the **Overview** tells you under **Needs attention**.
+
+![Voting on a motion](../../public/guide/governance-motion.png)
+
+- **Vote** with **Yes**, **No** or **Abstain**. You can change your vote until voting closes. Everyone who can see the motion can see who voted how.
+- **Voting closes** when everyone has voted, or when its days run out. Under each motion it says how many people must vote and how many yes votes it needs to pass.
+- **To propose one**, pick **Propose a motion**. Choose the body and what it does: a plain decision, giving someone a seat, or ending someone's term (that needs two thirds yes). Save it as a draft only you can see, or open voting straight away. Tick **Only the body's members can see it** to keep it inside the body.
+- **When it passes**, a seat change happens by itself. **Decided** lists every past motion and its result.
+
+If the votes tie, the studio lead's own vote decides. If they didn't vote, a tie fails.
 
 ## Your own calendar app
 

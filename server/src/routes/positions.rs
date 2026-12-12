@@ -39,6 +39,8 @@ pub struct PositionOut {
     seats: i64,
     permissions: Vec<String>,
     term_days: Option<i64>,
+    /// The body whose seat this is, if any.
+    body_id: Option<i64>,
     archived: bool,
     /// Terms held now.
     holders: Vec<TermOut>,
@@ -75,8 +77,8 @@ fn load_terms(conn: &Connection, key: &str) -> AppResult<(Vec<TermOut>, Vec<Term
 
 fn load_positions(conn: &Connection) -> AppResult<Vec<PositionOut>> {
     let mut stmt = conn.prepare(
-        "SELECT key, name, description, seats, permissions, term_days, archived
-         FROM positions ORDER BY archived, name COLLATE NOCASE",
+        "SELECT key, name, description, seats, permissions, term_days, archived, body_id
+         FROM positions ORDER BY archived, key != 'studio-lead', name COLLATE NOCASE",
     )?;
     let rows = stmt
         .query_map([], |r| {
@@ -88,12 +90,13 @@ fn load_positions(conn: &Connection) -> AppResult<Vec<PositionOut>> {
                 r.get::<_, String>(4)?,
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, bool>(6)?,
+                r.get::<_, Option<i64>>(7)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
         .map(
-            |(key, name, description, seats, perms, term_days, archived)| {
+            |(key, name, description, seats, perms, term_days, archived, body_id)| {
                 let (holders, past) = load_terms(conn, &key)?;
                 Ok(PositionOut {
                     permissions: auth::position_permissions(&perms),
@@ -102,6 +105,7 @@ fn load_positions(conn: &Connection) -> AppResult<Vec<PositionOut>> {
                     description,
                     seats,
                     term_days,
+                    body_id,
                     archived,
                     holders,
                     past,
@@ -130,6 +134,8 @@ pub struct PositionInput {
     permissions: Vec<String>,
     #[serde(default)]
     term_days: Option<i64>,
+    #[serde(default)]
+    body_id: Option<i64>,
 }
 
 fn one() -> i64 {
@@ -142,6 +148,7 @@ struct Clean {
     seats: i64,
     perms: Vec<String>,
     term_days: Option<i64>,
+    body_id: Option<i64>,
 }
 
 fn clean(input: &PositionInput) -> AppResult<Clean> {
@@ -185,6 +192,7 @@ fn clean(input: &PositionInput) -> AppResult<Clean> {
         seats: input.seats,
         perms,
         term_days: input.term_days,
+        body_id: input.body_id,
     })
 }
 
@@ -230,12 +238,13 @@ struct Pos {
     seats: i64,
     term_days: Option<i64>,
     archived: bool,
+    body_id: Option<i64>,
 }
 
 /// A position, or 404.
 fn position(conn: &Connection, key: &str) -> AppResult<Pos> {
     conn.query_row(
-        "SELECT name, permissions, seats, term_days, archived FROM positions WHERE key = ?1",
+        "SELECT name, permissions, seats, term_days, archived, body_id FROM positions WHERE key = ?1",
         [key],
         |r| {
             Ok(Pos {
@@ -244,11 +253,46 @@ fn position(conn: &Connection, key: &str) -> AppResult<Pos> {
                 seats: r.get(2)?,
                 term_days: r.get(3)?,
                 archived: r.get(4)?,
+                body_id: r.get(5)?,
             })
         },
     )
     .optional()?
     .ok_or(AppError::NotFound)
+}
+
+/// Checks a body exists and is in use.
+fn check_body(conn: &Connection, body_id: Option<i64>) -> AppResult<()> {
+    if let Some(id) = body_id {
+        let ok: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM bodies WHERE id = ?1 AND archived = 0)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !ok {
+            return Err(AppError::bad("That body doesn't exist."));
+        }
+    }
+    Ok(())
+}
+
+/// A body's founding members are appointed directly; once it has opened
+/// its first motion, its seats change only by motion (studio lead's
+/// decision 1).
+fn ensure_direct_allowed(conn: &Connection, body_id: Option<i64>) -> AppResult<()> {
+    let Some(id) = body_id else { return Ok(()) };
+    let (name, started): (String, bool) = conn.query_row(
+        "SELECT name, EXISTS (SELECT 1 FROM motions WHERE body_id = ?1 AND opened_at IS NOT NULL)
+         FROM bodies WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if started {
+        return Err(AppError::bad(format!(
+            "Seats on {name} change by a motion now that it has started voting. Propose one under Motions."
+        )));
+    }
+    Ok(())
 }
 
 fn held_count(conn: &Connection, key: &str) -> AppResult<i64> {
@@ -282,10 +326,11 @@ pub async fn create(
                 key = format!("{base}-{n}");
                 n += 1;
             }
+            check_body(conn, c.body_id)?;
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO positions (key, name, description, seats, permissions, term_days, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO positions (key, name, description, seats, permissions, term_days, created_at, body_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     key,
                     c.name,
@@ -293,7 +338,8 @@ pub async fn create(
                     c.seats,
                     serde_json::to_string(&c.perms).unwrap_or_default(),
                     c.term_days,
-                    now()
+                    now(),
+                    c.body_id
                 ],
             )
             .map_err(name_conflict)?;
@@ -326,6 +372,7 @@ pub async fn update(
             }
             // Can't weaken a position that is more powerful than you, either.
             ensure_holds(&user, &old_perms)?;
+            check_body(conn, c.body_id)?;
             if c.seats < held_count(conn, &key)? {
                 return Err(AppError::bad(
                     "More people hold it than that. End someone's term first.",
@@ -333,15 +380,16 @@ pub async fn update(
             }
             let tx = conn.transaction()?;
             tx.execute(
-                "UPDATE positions SET name = ?1, description = ?2, seats = ?3, permissions = ?4, term_days = ?5
-                 WHERE key = ?6",
+                "UPDATE positions SET name = ?1, description = ?2, seats = ?3, permissions = ?4, term_days = ?5,
+                 body_id = ?7 WHERE key = ?6",
                 params![
                     c.name,
                     c.description,
                     c.seats,
                     serde_json::to_string(&c.perms).unwrap_or_default(),
                     c.term_days,
-                    key
+                    key,
+                    c.body_id
                 ],
             )
             .map_err(name_conflict)?;
@@ -426,11 +474,13 @@ pub async fn appoint(
                 seats,
                 term_days,
                 archived,
+                body_id,
             } = position(conn, &key)?;
             if archived {
                 return Err(AppError::bad("This position is archived."));
             }
             ensure_holds(&user, &perms)?;
+            ensure_direct_allowed(conn, body_id)?;
             let who: Option<String> = conn
                 .query_row(
                     "SELECT name FROM users WHERE id = ?1 AND disabled = 0",
@@ -490,7 +540,6 @@ pub async fn end_term(
     Path((key, id)): Path<(String, i64)>,
     Json(input): Json<EndInput>,
 ) -> AppResult<Json<Value>> {
-    user.require("governance.appoint")?;
     let reason: String = input
         .reason
         .trim()
@@ -501,18 +550,30 @@ pub async fn end_term(
     state
         .db
         .call(move |conn| {
-            let Pos { name, perms, .. } = position(conn, &key)?;
-            ensure_holds(&user, &perms)?;
-            let term: Option<(String, Option<String>, Option<String>)> = conn
+            let Pos {
+                name,
+                perms,
+                body_id,
+                ..
+            } = position(conn, &key)?;
+            let term: Option<(String, i64, Option<String>, Option<String>)> = conn
                 .query_row(
-                    "SELECT u.name, t.ends_at, t.ended_at FROM position_terms t
+                    "SELECT u.name, t.user_id, t.ends_at, t.ended_at FROM position_terms t
                      JOIN users u ON u.id = t.user_id
                      WHERE t.id = ?1 AND t.position_key = ?2",
                     params![id, key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let (who, ends_at, ended_at) = term.ok_or(AppError::NotFound)?;
+            let (who, holder, ends_at, ended_at) = term.ok_or(AppError::NotFound)?;
+            // Anyone may step down from their own seat. Ending someone
+            // else's needs governance.appoint and every permission the
+            // seat grants, and on a body with members it takes a motion.
+            if holder != user.id {
+                user.require("governance.appoint")?;
+                ensure_holds(&user, &perms)?;
+                ensure_direct_allowed(conn, body_id)?;
+            }
             let n = now();
             if ended_at.is_some() || ends_at.is_some_and(|e| e <= n) {
                 return Err(AppError::bad("That term has already ended."));

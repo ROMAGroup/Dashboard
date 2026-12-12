@@ -1391,3 +1391,344 @@ async fn nobody_grants_through_a_position_what_they_lack() {
         StatusCode::BAD_REQUEST
     );
 }
+
+fn id_of(r: &Res) -> i64 {
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    r.body["id"].as_i64().unwrap()
+}
+
+async fn motion(c: &mut Client, id: i64) -> Option<Value> {
+    let list = c.get("/api/motions").await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.text);
+    list.body["motions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .cloned()
+}
+
+async fn vote(c: &mut Client, id: i64, choice: &str) -> StatusCode {
+    c.post(
+        &format!("/api/motions/{id}/vote"),
+        json!({ "choice": choice }),
+    )
+    .await
+    .status
+}
+
+#[tokio::test]
+async fn bodies_vote_on_motions_that_change_their_own_seats() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut kit = invite(&mut a, "member", "Kit", "kit@studio.example").await;
+    let kit_id = me(&mut kit).await["id"].as_i64().unwrap();
+    let mut out = invite(&mut a, "member", "Remy", "remy@studio.example").await;
+
+    // Only governance.manage creates bodies; bad rules are refused.
+    let board = json!({ "name": "Board", "kind": "board" });
+    assert_eq!(
+        jun.post("/api/bodies", board.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    for bad in [
+        json!({ "name": "B", "kind": "club" }),
+        json!({ "name": "B", "kind": "board", "threshold_pct": 40 }),
+        json!({ "name": "B", "kind": "board", "quorum_pct": 0 }),
+        json!({ "name": "B", "kind": "board", "window_days": 0 }),
+    ] {
+        assert_eq!(
+            a.post("/api/bodies", bad.clone()).await.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let body = id_of(&a.post("/api/bodies", board).await);
+    let r = a
+        .post(
+            "/api/positions",
+            json!({ "name": "Board member", "seats": 3, "body_id": body }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+    // Founding members are appointed directly.
+    for uid in [jun_id, kit_id] {
+        let r = a
+            .post(
+                "/api/positions/board-member/terms",
+                json!({ "user_id": uid }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+
+    // Outsiders without governance.propose can't propose.
+    let general = json!({ "body_id": body, "title": "Adopt a crunch limit", "kind": "general" });
+    assert_eq!(
+        out.post("/api/motions", general.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    // Regulations come later.
+    assert_eq!(
+        jun.post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "R", "kind": "adopt" })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // A draft is its proposer's alone.
+    let m1 = id_of(&jun.post("/api/motions", general).await);
+    assert!(motion(&mut jun, m1).await.is_some());
+    assert!(motion(&mut kit, m1).await.is_none());
+    assert_eq!(
+        kit.post(&format!("/api/motions/{m1}/open"), json!({}))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(vote(&mut jun, m1, "yes").await, StatusCode::BAD_REQUEST);
+
+    // Opening copies the rule and the members who may vote.
+    let r = jun
+        .post(&format!("/api/motions/{m1}/open"), json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let m = motion(&mut out, m1).await.expect("studio-wide once open");
+    assert_eq!(m["status"], "open");
+    assert_eq!(m["threshold_pct"], 50);
+    assert_eq!(m["electorate"], json!([jun_id, kit_id]));
+    assert_eq!(m["can_vote"], false);
+    assert_eq!(vote(&mut out, m1, "yes").await, StatusCode::FORBIDDEN);
+    assert_eq!(vote(&mut jun, m1, "maybe").await, StatusCode::BAD_REQUEST);
+    let w = kit.get("/api/motions/waiting").await.body;
+    assert_eq!(w["ids"], json!([m1]));
+
+    // Once the body has started voting, seats change by motion only.
+    let r = a
+        .post(
+            "/api/positions/board-member/terms",
+            json!({ "user_id": admin_id }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+
+    // Open ballot; a vote can change; when everyone has voted it closes.
+    assert_eq!(vote(&mut jun, m1, "no").await, StatusCode::OK);
+    assert_eq!(vote(&mut jun, m1, "yes").await, StatusCode::OK);
+    let m = motion(&mut out, m1).await.unwrap();
+    assert_eq!(
+        (m["yes"].as_i64(), m["status"].as_str()),
+        (Some(1), Some("open"))
+    );
+    assert_eq!(m["votes"][0]["user_id"], jun_id);
+    assert_eq!(vote(&mut kit, m1, "no").await, StatusCode::OK);
+    let m = motion(&mut out, m1).await.unwrap();
+    assert_eq!(m["status"], "failed", "{m}");
+    assert!(m["outcome"].as_str().unwrap().starts_with("Tied"), "{m}");
+    assert_eq!(vote(&mut kit, m1, "yes").await, StatusCode::BAD_REQUEST);
+    assert!(
+        kit.get("/api/motions/waiting").await.body["ids"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // governance.propose proposes anywhere; an appointment motion fills the
+    // seat by itself when it passes.
+    let r = a
+        .post(
+            "/api/positions/studio-lead/terms",
+            json!({ "user_id": admin_id }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let m2 = id_of(
+        &a.post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "Seat the studio lead", "kind": "appoint",
+                    "position_key": "board-member", "user_id": admin_id, "open": true }),
+        )
+        .await,
+    );
+    assert_eq!(
+        vote(&mut a, m2, "yes").await,
+        StatusCode::FORBIDDEN,
+        "not a member yet"
+    );
+    assert_eq!(vote(&mut jun, m2, "yes").await, StatusCode::OK);
+    assert_eq!(vote(&mut kit, m2, "yes").await, StatusCode::OK);
+    assert_eq!(motion(&mut a, m2).await.unwrap()["status"], "passed");
+    let pos = a.get("/api/positions").await.body;
+    let bm = pos["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "board-member")
+        .unwrap()
+        .clone();
+    let held: Vec<&Value> = bm["holders"].as_array().unwrap().iter().collect();
+    assert_eq!(held.len(), 3);
+    assert!(
+        held.iter()
+            .any(|t| t["user_id"] == admin_id && t["how"] == "motion")
+    );
+    // Only the body's own seats.
+    assert_eq!(
+        jun.post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "X", "kind": "appoint",
+                    "position_key": "studio-lead", "user_id": jun_id })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // A tie under a simple majority goes the studio lead's way.
+    let m3 = id_of(
+        &jun.post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "Ship the demo", "kind": "general", "open": true }),
+        )
+        .await,
+    );
+    assert_eq!(vote(&mut a, m3, "yes").await, StatusCode::OK);
+    assert_eq!(vote(&mut jun, m3, "no").await, StatusCode::OK);
+    assert_eq!(vote(&mut kit, m3, "abstain").await, StatusCode::OK);
+    let m = motion(&mut out, m3).await.unwrap();
+    assert_eq!(m["status"], "passed", "{m}");
+    assert!(m["outcome"].as_str().unwrap().contains("casting vote"));
+
+    // Removal needs two thirds, whatever the body's rule, and ends the term.
+    let kit_term = held.iter().find(|t| t["user_id"] == kit_id).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let m4 = id_of(
+        &jun.post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "Remove Kit", "kind": "remove",
+                    "term_id": kit_term, "open": true }),
+        )
+        .await,
+    );
+    assert_eq!(motion(&mut jun, m4).await.unwrap()["threshold_pct"], 67);
+    assert_eq!(vote(&mut a, m4, "yes").await, StatusCode::OK);
+    assert_eq!(vote(&mut jun, m4, "yes").await, StatusCode::OK);
+    assert_eq!(vote(&mut kit, m4, "no").await, StatusCode::OK);
+    assert_eq!(motion(&mut jun, m4).await.unwrap()["status"], "passed");
+    let pos = a.get("/api/positions").await.body;
+    let bm = pos["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "board-member")
+        .unwrap()
+        .clone();
+    assert_eq!(bm["holders"].as_array().unwrap().len(), 2);
+    assert_eq!(bm["past"][0]["end_reason"], "Removed by motion: Remove Kit");
+    // Kit lost the vote along with the seat.
+    assert!(motion(&mut kit, m4).await.unwrap()["can_vote"] == false);
+
+    // A members-only motion stays inside the body, history included.
+    let m5 = id_of(
+        &jun.post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "Secret budget talk", "kind": "general",
+                    "visibility": "body", "open": true }),
+        )
+        .await,
+    );
+    assert!(motion(&mut a, m5).await.is_some());
+    assert!(motion(&mut out, m5).await.is_none());
+    assert!(motion(&mut kit, m5).await.is_none(), "no longer a member");
+    assert_eq!(vote(&mut out, m5, "yes").await, StatusCode::NOT_FOUND);
+    assert_eq!(vote(&mut a, m5, "yes").await, StatusCode::OK);
+    let hist = out.get("/api/activity").await.text;
+    assert!(!hist.contains("Secret budget"), "{hist}");
+    assert!(hist.contains("A members-only motion"));
+
+    // When the window ends without enough votes, it fails for no quorum.
+    // (m5 has one vote of two: 50% meets the default quorum, so use a fresh one.)
+    let m6 = id_of(
+        &jun.post(
+            "/api/motions",
+            json!({ "body_id": body, "title": "Quiet one", "kind": "general", "open": true }),
+        )
+        .await,
+    );
+    state
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE motions SET closes_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+                [m6],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(vote(&mut jun, m6, "yes").await, StatusCode::BAD_REQUEST);
+    let m = motion(&mut jun, m6).await.unwrap();
+    assert_eq!(m["status"], "failed");
+    assert!(
+        m["outcome"].as_str().unwrap().starts_with("No quorum"),
+        "{m}"
+    );
+
+    // Only the proposer withdraws, and only while undecided.
+    assert_eq!(
+        a.post(&format!("/api/motions/{m5}/withdraw"), json!({}))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        jun.post(&format!("/api/motions/{m5}/withdraw"), json!({}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(motion(&mut jun, m5).await.unwrap()["status"], "withdrawn");
+    assert_eq!(
+        jun.post(&format!("/api/motions/{m3}/withdraw"), json!({}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Anyone may step down from their own seat, even on a voting body.
+    let jun_term = bm["holders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["user_id"] == jun_id)
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    // Ending someone else's seat on it directly is refused...
+    assert_eq!(
+        a.post(
+            &format!("/api/positions/board-member/terms/{jun_term}/end"),
+            json!({})
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    // ...but anyone may step down from their own.
+    let r = jun
+        .post(
+            &format!("/api/positions/board-member/terms/{jun_term}/end"),
+            json!({ "reason": "Stepping down" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}

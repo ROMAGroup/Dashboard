@@ -1,0 +1,1074 @@
+//! Bodies, motions and votes (About org-model.md). A body, such as the
+//! Board, decides together; its members are the people holding its
+//! positions now, with one vote per person. A member proposes a motion, the
+//! body votes within a window, and the result follows the rule copied onto
+//! the motion when voting opened. A passed appoint or remove motion changes
+//! the seat in the same transaction as the result. Nothing here is deleted.
+
+use std::collections::BTreeSet;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::AppState;
+use crate::activity::{self, Act};
+use crate::auth::CurrentUser;
+use crate::db::{now, ts};
+use crate::error::{AppError, AppResult};
+
+/// Removals (and, later, regulations) need at least two thirds.
+pub const TWO_THIRDS: i64 = 67;
+/// The position whose holder breaks ties (studio lead's decision 6).
+const TIE_BREAKER: &str = "studio-lead";
+
+// ---------- the rule ----------
+
+/// What the votes add up to. Pure, so the rule is easy to test.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Tally {
+    pub passed: bool,
+    pub outcome: String,
+}
+
+/// `threshold_pct` 50 means more yes than no; 67 means at least two
+/// thirds of yes and no; anything else is that share of yes and no. Quorum
+/// counts everyone who voted, abstentions included. On an exact tie under
+/// a simple majority, the tie-breaker's own vote decides; abstaining or
+/// not voting leaves the tie, which fails.
+pub fn decide(
+    electorate: i64,
+    yes: i64,
+    no: i64,
+    abstain: i64,
+    quorum_pct: i64,
+    threshold_pct: i64,
+    tie_breaker: Option<&str>,
+) -> Tally {
+    let cast = yes + no + abstain;
+    if electorate == 0 || cast * 100 < quorum_pct * electorate {
+        return Tally {
+            passed: false,
+            outcome: format!("No quorum: {cast} of {electorate} voted, {quorum_pct}% needed."),
+        };
+    }
+    if yes + no == 0 {
+        return Tally {
+            passed: false,
+            outcome: "Everyone who voted abstained.".into(),
+        };
+    }
+    let counts = format!("{yes} yes, {no} no, {abstain} abstained");
+    let (passed, rule) = match threshold_pct {
+        50 => (yes > no, "more yes than no"),
+        TWO_THIRDS => (yes * 3 >= (yes + no) * 2, "two thirds yes"),
+        p => (yes * 100 >= p * (yes + no), "the body's threshold"),
+    };
+    if threshold_pct == 50 && yes == no {
+        return match tie_breaker {
+            Some("yes") => Tally {
+                passed: true,
+                outcome: format!("Passed on the studio lead's casting vote ({counts})."),
+            },
+            Some("no") => Tally {
+                passed: false,
+                outcome: format!("Failed on the studio lead's casting vote ({counts})."),
+            },
+            _ => Tally {
+                passed: false,
+                outcome: format!("Tied ({counts}), so it failed."),
+            },
+        };
+    }
+    Tally {
+        passed,
+        outcome: format!(
+            "{} ({counts}; needed {rule}).",
+            if passed { "Passed" } else { "Failed" }
+        ),
+    }
+}
+
+// ---------- bodies ----------
+
+/// The people holding a seat in a body now, by id.
+pub fn members(conn: &Connection, body_id: i64) -> AppResult<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT t.user_id FROM position_terms t
+         JOIN positions p ON p.key = t.position_key
+         JOIN users u ON u.id = t.user_id
+         WHERE p.body_id = ?1 AND p.archived = 0 AND u.disabled = 0
+           AND t.ended_at IS NULL AND (t.ends_at IS NULL OR t.ends_at > ?2)
+         ORDER BY t.user_id",
+    )?;
+    let ids = stmt
+        .query_map(params![body_id, now()], |r| r.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    Ok(ids)
+}
+
+#[derive(Serialize)]
+pub struct BodyOut {
+    id: i64,
+    name: String,
+    kind: String,
+    description: String,
+    quorum_pct: i64,
+    threshold_pct: i64,
+    window_days: i64,
+    archived: bool,
+    members: Vec<i64>,
+}
+
+fn load_bodies(conn: &Connection) -> AppResult<Vec<BodyOut>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, kind, description, quorum_pct, threshold_pct, window_days, archived
+         FROM bodies ORDER BY archived, name COLLATE NOCASE",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(BodyOut {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                description: r.get(3)?,
+                quorum_pct: r.get(4)?,
+                threshold_pct: r.get(5)?,
+                window_days: r.get(6)?,
+                archived: r.get(7)?,
+                members: vec![],
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|mut b| {
+            b.members = members(conn, b.id)?;
+            Ok(b)
+        })
+        .collect()
+}
+
+pub async fn list_bodies(
+    State(state): State<AppState>,
+    _user: CurrentUser,
+) -> AppResult<Json<Value>> {
+    state
+        .db
+        .call(|conn| Ok(Json(json!({ "bodies": load_bodies(conn)? }))))
+        .await
+}
+
+#[derive(Deserialize)]
+pub struct BodyInput {
+    name: String,
+    kind: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default = "fifty")]
+    quorum_pct: i64,
+    #[serde(default = "fifty")]
+    threshold_pct: i64,
+    #[serde(default = "seven")]
+    window_days: i64,
+}
+
+fn fifty() -> i64 {
+    50
+}
+fn seven() -> i64 {
+    7
+}
+
+fn clean_body(b: &BodyInput) -> AppResult<(String, String)> {
+    let name = b.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+        return Err(AppError::bad(
+            "Give the body a name of up to 60 characters.",
+        ));
+    }
+    if !matches!(b.kind.as_str(), "board" | "council" | "committee") {
+        return Err(AppError::bad(
+            "A body is a board, a council or a committee.",
+        ));
+    }
+    if !(1..=100).contains(&b.quorum_pct) {
+        return Err(AppError::bad("Quorum is between 1% and 100% of members."));
+    }
+    if !(50..=100).contains(&b.threshold_pct) {
+        return Err(AppError::bad(
+            "The share of yes votes needed is between 50% and 100%.",
+        ));
+    }
+    if !(1..=60).contains(&b.window_days) {
+        return Err(AppError::bad("Voting stays open between 1 and 60 days."));
+    }
+    let description = b
+        .description
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(500)
+        .collect();
+    Ok((name, description))
+}
+
+fn name_conflict(e: rusqlite::Error) -> AppError {
+    match AppError::from(e) {
+        AppError::Conflict(_) => AppError::Conflict("A body with that name already exists.".into()),
+        other => other,
+    }
+}
+
+pub async fn create_body(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(input): Json<BodyInput>,
+) -> AppResult<Json<Value>> {
+    user.require("governance.manage")?;
+    let (name, description) = clean_body(&input)?;
+    state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO bodies (name, kind, description, quorum_pct, threshold_pct, window_days, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![name, input.kind, description, input.quorum_pct, input.threshold_pct, input.window_days, now()],
+            )
+            .map_err(name_conflict)?;
+            let id = tx.last_insert_rowid();
+            activity::log(&tx, Some(user.id), Act::studio("body.created", &name, String::new()))?;
+            tx.commit()?;
+            Ok(Json(json!({ "id": id })))
+        })
+        .await
+}
+
+/// Changes a body. Motions already open keep the rule they opened with.
+pub async fn update_body(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Json(input): Json<BodyInput>,
+) -> AppResult<Json<Value>> {
+    user.require("governance.manage")?;
+    let (name, description) = clean_body(&input)?;
+    state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let n = tx
+                .execute(
+                    "UPDATE bodies SET name = ?1, kind = ?2, description = ?3, quorum_pct = ?4,
+                     threshold_pct = ?5, window_days = ?6 WHERE id = ?7",
+                    params![
+                        name,
+                        input.kind,
+                        description,
+                        input.quorum_pct,
+                        input.threshold_pct,
+                        input.window_days,
+                        id
+                    ],
+                )
+                .map_err(name_conflict)?;
+            if n == 0 {
+                return Err(AppError::NotFound);
+            }
+            activity::log(
+                &tx,
+                Some(user.id),
+                Act::studio(
+                    "body.updated",
+                    &name,
+                    format!(
+                        "quorum {}%, yes {}%, {} days",
+                        input.quorum_pct, input.threshold_pct, input.window_days
+                    ),
+                ),
+            )?;
+            tx.commit()?;
+            Ok(Json(json!({ "ok": true })))
+        })
+        .await
+}
+
+// ---------- motions ----------
+
+#[derive(Serialize)]
+pub struct VoteOut {
+    user_id: i64,
+    choice: String,
+    at: String,
+}
+
+#[derive(Serialize)]
+pub struct MotionOut {
+    id: i64,
+    body_id: i64,
+    title: String,
+    text: String,
+    kind: String,
+    position_key: Option<String>,
+    user_id: Option<i64>,
+    term_id: Option<i64>,
+    proposer_id: i64,
+    visibility: String,
+    status: String,
+    created_at: String,
+    opened_at: Option<String>,
+    closes_at: Option<String>,
+    decided_at: Option<String>,
+    quorum_pct: Option<i64>,
+    threshold_pct: Option<i64>,
+    electorate: Vec<i64>,
+    yes: i64,
+    no: i64,
+    abstain: i64,
+    outcome: String,
+    /// Open ballot: everyone who can see the motion sees who voted how.
+    votes: Vec<VoteOut>,
+    can_vote: bool,
+}
+
+struct Row {
+    id: i64,
+    body_id: i64,
+    title: String,
+    kind: String,
+    position_key: Option<String>,
+    user_id: Option<i64>,
+    term_id: Option<i64>,
+    proposer_id: i64,
+    visibility: String,
+    status: String,
+    closes_at: Option<String>,
+    quorum_pct: Option<i64>,
+    threshold_pct: Option<i64>,
+    electorate: Vec<i64>,
+}
+
+const ROW_COLS: &str = "id, body_id, title, kind, position_key, user_id, term_id, proposer_id,
+     visibility, status, closes_at, quorum_pct, threshold_pct, electorate";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
+    Ok(Row {
+        id: r.get(0)?,
+        body_id: r.get(1)?,
+        title: r.get(2)?,
+        kind: r.get(3)?,
+        position_key: r.get(4)?,
+        user_id: r.get(5)?,
+        term_id: r.get(6)?,
+        proposer_id: r.get(7)?,
+        visibility: r.get(8)?,
+        status: r.get(9)?,
+        closes_at: r.get(10)?,
+        quorum_pct: r.get(11)?,
+        threshold_pct: r.get(12)?,
+        electorate: serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or_default(),
+    })
+}
+
+fn load_row(conn: &Connection, id: i64) -> AppResult<Row> {
+    conn.query_row(
+        &format!("SELECT {ROW_COLS} FROM motions WHERE id = ?1"),
+        [id],
+        row,
+    )
+    .optional()?
+    .ok_or(AppError::NotFound)
+}
+
+/// Who may see a motion: a draft only its proposer; a body-only motion its
+/// proposer, the members who could vote on it and the body's members now;
+/// anything else everyone signed in.
+fn can_see(conn: &Connection, user: &CurrentUser, m: &Row) -> AppResult<bool> {
+    if m.proposer_id == user.id {
+        return Ok(true);
+    }
+    if m.status == "draft" {
+        return Ok(false);
+    }
+    if m.visibility == "studio" {
+        return Ok(true);
+    }
+    Ok(m.electorate.contains(&user.id) || members(conn, m.body_id)?.contains(&user.id))
+}
+
+/// What a history row may say about a motion: body-only motions are
+/// named only generically, so their titles never reach the studio-wide
+/// history.
+fn public_title(m: &Row) -> String {
+    if m.visibility == "body" {
+        "A members-only motion".into()
+    } else {
+        m.title.clone()
+    }
+}
+
+/// Closes every open motion whose window has ended or that everyone in its
+/// electorate has voted on, and applies passed motions. Runs before every
+/// motion read and write, so no background job is needed.
+pub fn settle(conn: &mut Connection) -> AppResult<()> {
+    let n = now();
+    let due: Vec<Row> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {ROW_COLS} FROM motions m WHERE status = 'open' AND (closes_at <= ?1
+               OR (SELECT COUNT(*) FROM votes v WHERE v.motion_id = m.id) >= json_array_length(m.electorate))"
+        ))?;
+        stmt.query_map([&n], row)?.collect::<Result<_, _>>()?
+    };
+    for m in due {
+        let tx = conn.transaction()?;
+        close(&tx, &m)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn close(tx: &Transaction, m: &Row) -> AppResult<()> {
+    let (yes, no, abstain): (i64, i64, i64) = tx.query_row(
+        "SELECT COALESCE(SUM(choice = 'yes'), 0), COALESCE(SUM(choice = 'no'), 0),
+                COALESCE(SUM(choice = 'abstain'), 0) FROM votes WHERE motion_id = ?1",
+        [m.id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let lead: Option<i64> = tx
+        .query_row(
+            "SELECT user_id FROM position_terms WHERE position_key = ?1
+             AND ended_at IS NULL AND (ends_at IS NULL OR ends_at > ?2) LIMIT 1",
+            params![TIE_BREAKER, now()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let lead_vote: Option<String> = match lead {
+        Some(l) if m.electorate.contains(&l) => tx
+            .query_row(
+                "SELECT choice FROM votes WHERE motion_id = ?1 AND user_id = ?2",
+                params![m.id, l],
+                |r| r.get(0),
+            )
+            .optional()?,
+        _ => None,
+    };
+    let mut t = decide(
+        m.electorate.len() as i64,
+        yes,
+        no,
+        abstain,
+        m.quorum_pct.unwrap_or(50),
+        m.threshold_pct.unwrap_or(50),
+        lead_vote.as_deref(),
+    );
+    if t.passed
+        && let Err(why) = apply(tx, m)?
+    {
+        t = Tally {
+            passed: false,
+            outcome: format!("{} But it couldn't take effect: {why}", t.outcome),
+        };
+    }
+    let n = now();
+    tx.execute(
+        "UPDATE motions SET status = ?1, decided_at = ?2, yes = ?3, no = ?4, abstain = ?5, outcome = ?6
+         WHERE id = ?7 AND status = 'open'",
+        params![
+            if t.passed { "passed" } else { "failed" },
+            n,
+            yes,
+            no,
+            abstain,
+            t.outcome,
+            m.id
+        ],
+    )?;
+    let title = public_title(m);
+    activity::log(
+        tx,
+        None,
+        Act::studio(
+            if t.passed {
+                "motion.passed"
+            } else {
+                "motion.failed"
+            },
+            &title,
+            if m.visibility == "body" {
+                String::new()
+            } else {
+                t.outcome
+            },
+        ),
+    )?;
+    Ok(())
+}
+
+/// Applies a passed motion's effect. `Ok(Err(why))` when it can no longer
+/// take effect (a seat filled meanwhile, a term already ended).
+fn apply(tx: &Transaction, m: &Row) -> AppResult<Result<(), String>> {
+    let n = now();
+    match m.kind.as_str() {
+        "appoint" => {
+            let (Some(key), Some(uid)) = (&m.position_key, m.user_id) else {
+                return Ok(Err("it names no seat or person".into()));
+            };
+            let pos: Option<(String, i64, Option<i64>, bool)> = tx
+                .query_row(
+                    "SELECT name, seats, term_days, archived FROM positions WHERE key = ?1",
+                    [key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((pname, seats, term_days, archived)) = pos else {
+                return Ok(Err("the position is gone".into()));
+            };
+            if archived {
+                return Ok(Err("the position was archived".into()));
+            }
+            let who: Option<String> = tx
+                .query_row(
+                    "SELECT name FROM users WHERE id = ?1 AND disabled = 0",
+                    [uid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(who) = who else {
+                return Ok(Err("that account is deactivated".into()));
+            };
+            let (held, mine): (i64, bool) = tx.query_row(
+                "SELECT COUNT(*), COALESCE(MAX(user_id = ?3), 0) FROM position_terms
+                 WHERE position_key = ?1 AND ended_at IS NULL AND (ends_at IS NULL OR ends_at > ?2)",
+                params![key, n, uid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if mine {
+                return Ok(Err(format!("{who} already holds it")));
+            }
+            if held >= seats {
+                return Ok(Err("every seat is taken".into()));
+            }
+            let start = chrono::Utc::now();
+            let ends = term_days.map(|d| ts(start + chrono::Duration::days(d)));
+            tx.execute(
+                "INSERT INTO position_terms (position_key, user_id, started_at, ends_at, how)
+                 VALUES (?1, ?2, ?3, ?4, 'motion')",
+                params![key, uid, ts(start), ends],
+            )?;
+            activity::log(
+                tx,
+                None,
+                Act::studio("position.appointed", &pname, format!("{who} (by motion)")),
+            )?;
+            Ok(Ok(()))
+        }
+        "remove" => {
+            let Some(term) = m.term_id else {
+                return Ok(Err("it names no term".into()));
+            };
+            let row: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT p.name, u.name FROM position_terms t
+                     JOIN positions p ON p.key = t.position_key JOIN users u ON u.id = t.user_id
+                     WHERE t.id = ?1 AND t.ended_at IS NULL AND (t.ends_at IS NULL OR t.ends_at > ?2)",
+                    params![term, n],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((pname, who)) = row else {
+                return Ok(Err("the term had already ended".into()));
+            };
+            let reason: String = format!("Removed by motion: {}", public_title(m))
+                .chars()
+                .take(200)
+                .collect();
+            tx.execute(
+                "UPDATE position_terms SET ended_at = ?1, end_reason = ?2 WHERE id = ?3",
+                params![n, reason, term],
+            )?;
+            activity::log(
+                tx,
+                None,
+                Act::studio("position.ended", &pname, format!("{who} (by motion)")),
+            )?;
+            Ok(Ok(()))
+        }
+        _ => Ok(Ok(())),
+    }
+}
+
+fn to_out(conn: &Connection, user: &CurrentUser, m: Row) -> AppResult<MotionOut> {
+    let (text, created_at, opened_at, decided_at, yes, no, abstain, outcome): (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+        i64,
+        i64,
+        String,
+    ) = conn.query_row(
+        "SELECT text, created_at, opened_at, decided_at, yes, no, abstain, outcome FROM motions WHERE id = ?1",
+        [m.id],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        },
+    )?;
+    let mut stmt = conn
+        .prepare_cached("SELECT user_id, choice, at FROM votes WHERE motion_id = ?1 ORDER BY at")?;
+    let votes = stmt
+        .query_map([m.id], |r| {
+            Ok(VoteOut {
+                user_id: r.get(0)?,
+                choice: r.get(1)?,
+                at: r.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let can_vote = m.status == "open"
+        && m.electorate.contains(&user.id)
+        && members(conn, m.body_id)?.contains(&user.id);
+    // While open, the live count comes from the votes.
+    let (yes, no, abstain) = if m.status == "open" {
+        let c = |x: &str| votes.iter().filter(|v| v.choice == x).count() as i64;
+        (c("yes"), c("no"), c("abstain"))
+    } else {
+        (yes, no, abstain)
+    };
+    Ok(MotionOut {
+        id: m.id,
+        body_id: m.body_id,
+        title: m.title,
+        text,
+        kind: m.kind,
+        position_key: m.position_key,
+        user_id: m.user_id,
+        term_id: m.term_id,
+        proposer_id: m.proposer_id,
+        visibility: m.visibility,
+        status: m.status,
+        created_at,
+        opened_at,
+        closes_at: m.closes_at,
+        decided_at,
+        quorum_pct: m.quorum_pct,
+        threshold_pct: m.threshold_pct,
+        electorate: m.electorate,
+        yes,
+        no,
+        abstain,
+        outcome,
+        votes,
+        can_vote,
+    })
+}
+
+/// Motions this person may see, newest first (the 200 most recent).
+pub async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    state
+        .db
+        .call(move |conn| {
+            settle(conn)?;
+            let rows: Vec<Row> = {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {ROW_COLS} FROM motions ORDER BY COALESCE(opened_at, created_at) DESC, id DESC LIMIT 200"
+                ))?;
+                stmt.query_map([], row)?.collect::<Result<_, _>>()?
+            };
+            let mut out = Vec::new();
+            for m in rows {
+                if can_see(conn, &user, &m)? {
+                    out.push(to_out(conn, &user, m)?);
+                }
+            }
+            Ok(Json(json!({ "motions": out })))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+pub struct MotionInput {
+    body_id: i64,
+    title: String,
+    #[serde(default)]
+    text: String,
+    kind: String,
+    #[serde(default)]
+    position_key: Option<String>,
+    #[serde(default)]
+    user_id: Option<i64>,
+    #[serde(default)]
+    term_id: Option<i64>,
+    #[serde(default = "studio")]
+    visibility: String,
+    /// Open voting at once instead of keeping a draft.
+    #[serde(default)]
+    open: bool,
+}
+
+fn studio() -> String {
+    "studio".into()
+}
+
+/// Proposes a motion: a draft, or open at once. Members of the body may
+/// propose there; `governance.propose` may propose in any body.
+pub async fn create(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(input): Json<MotionInput>,
+) -> AppResult<Json<Value>> {
+    let title = input.title.trim().to_string();
+    if title.is_empty() || title.chars().count() > 120 || title.chars().any(char::is_control) {
+        return Err(AppError::bad(
+            "Give the motion a title of up to 120 characters.",
+        ));
+    }
+    let text: String = input
+        .text
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(5000)
+        .collect();
+    if !matches!(input.visibility.as_str(), "studio" | "body") {
+        return Err(AppError::bad("Choose who can see the motion."));
+    }
+    state
+        .db
+        .call(move |conn| {
+            let body: Option<(String, bool)> = conn
+                .query_row(
+                    "SELECT name, archived FROM bodies WHERE id = ?1",
+                    [input.body_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((_, false)) = body else {
+                return Err(AppError::bad("That body doesn't exist."));
+            };
+            let mem = members(conn, input.body_id)?;
+            if !mem.contains(&user.id) && !user.can("governance.propose") {
+                return Err(AppError::Forbidden);
+            }
+            // Only the body's own seats change by its motions.
+            let body_seat = |key: &str| -> AppResult<bool> {
+                Ok(conn
+                    .query_row(
+                        "SELECT body_id = ?2 AND archived = 0 FROM positions WHERE key = ?1",
+                        params![key, input.body_id],
+                        |r| r.get::<_, Option<bool>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                    .unwrap_or(false))
+            };
+            let (position_key, user_id, term_id) = match input.kind.as_str() {
+                "general" => (None, None, None),
+                "appoint" => {
+                    let (Some(key), Some(uid)) = (input.position_key.clone(), input.user_id) else {
+                        return Err(AppError::bad("Choose the seat and the person to appoint."));
+                    };
+                    if !body_seat(&key)? {
+                        return Err(AppError::bad("A body's motions can only fill its own seats."));
+                    }
+                    let active: bool = conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND disabled = 0)",
+                        [uid],
+                        |r| r.get(0),
+                    )?;
+                    if !active {
+                        return Err(AppError::bad("That person doesn't exist or is deactivated."));
+                    }
+                    (Some(key), Some(uid), None)
+                }
+                "remove" => {
+                    let Some(term) = input.term_id else {
+                        return Err(AppError::bad("Choose whose term to end."));
+                    };
+                    let found: Option<(String, i64)> = conn
+                        .query_row(
+                            "SELECT position_key, user_id FROM position_terms
+                             WHERE id = ?1 AND ended_at IS NULL AND (ends_at IS NULL OR ends_at > ?2)",
+                            params![term, now()],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    let Some((key, uid)) = found else {
+                        return Err(AppError::bad("That term isn't current."));
+                    };
+                    if !body_seat(&key)? {
+                        return Err(AppError::bad("A body's motions can only empty its own seats."));
+                    }
+                    (Some(key), Some(uid), Some(term))
+                }
+                "adopt" | "amend" | "repeal" => {
+                    return Err(AppError::bad("Regulations aren't available yet."));
+                }
+                _ => return Err(AppError::bad("Unknown kind of motion.")),
+            };
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO motions (body_id, title, text, kind, position_key, user_id, term_id, proposer_id, visibility, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    input.body_id,
+                    title,
+                    text,
+                    input.kind,
+                    position_key,
+                    user_id,
+                    term_id,
+                    user.id,
+                    input.visibility,
+                    now()
+                ],
+            )?;
+            let id = tx.last_insert_rowid();
+            if input.open {
+                open_in(&tx, &user, id)?;
+            }
+            tx.commit()?;
+            Ok(Json(json!({ "id": id })))
+        })
+        .await
+}
+
+/// Opens voting: copies the body's rule and members onto the motion.
+fn open_in(tx: &Transaction, user: &CurrentUser, id: i64) -> AppResult<()> {
+    let m = load_row(tx, id)?;
+    if m.proposer_id != user.id {
+        return Err(AppError::Forbidden);
+    }
+    if m.status != "draft" {
+        return Err(AppError::bad("Voting has already opened."));
+    }
+    let (quorum, threshold, window): (i64, i64, i64) = tx.query_row(
+        "SELECT quorum_pct, threshold_pct, window_days FROM bodies WHERE id = ?1",
+        [m.body_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let electorate = members(tx, m.body_id)?;
+    if electorate.is_empty() {
+        return Err(AppError::bad(
+            "This body has no members yet, so nobody can vote. Fill its seats first.",
+        ));
+    }
+    let threshold = if m.kind == "remove" {
+        threshold.max(TWO_THIRDS)
+    } else {
+        threshold
+    };
+    let start = chrono::Utc::now();
+    tx.execute(
+        "UPDATE motions SET status = 'open', opened_at = ?1, closes_at = ?2, quorum_pct = ?3,
+         threshold_pct = ?4, electorate = ?5 WHERE id = ?6",
+        params![
+            ts(start),
+            ts(start + chrono::Duration::days(window)),
+            quorum,
+            threshold,
+            serde_json::to_string(&electorate).unwrap_or_default(),
+            id
+        ],
+    )?;
+    activity::log(
+        tx,
+        Some(user.id),
+        Act::studio("motion.opened", &public_title(&m), String::new()),
+    )?;
+    Ok(())
+}
+
+pub async fn open(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            open_in(&tx, &user, id)?;
+            tx.commit()?;
+            Ok(Json(json!({ "ok": true })))
+        })
+        .await
+}
+
+/// The proposer withdraws a draft or an open motion. It stays in the record.
+pub async fn withdraw(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    state
+        .db
+        .call(move |conn| {
+            settle(conn)?;
+            let m = load_row(conn, id)?;
+            if !can_see(conn, &user, &m)? {
+                return Err(AppError::NotFound);
+            }
+            if m.proposer_id != user.id {
+                return Err(AppError::Forbidden);
+            }
+            if !matches!(m.status.as_str(), "draft" | "open") {
+                return Err(AppError::bad("It has already been decided."));
+            }
+            let tx = conn.transaction()?;
+            tx.execute(
+                "UPDATE motions SET status = 'withdrawn', decided_at = ?1, outcome = 'Withdrawn by the proposer.'
+                 WHERE id = ?2",
+                params![now(), id],
+            )?;
+            if m.status == "open" {
+                activity::log(
+                    &tx,
+                    Some(user.id),
+                    Act::studio("motion.withdrawn", &public_title(&m), String::new()),
+                )?;
+            }
+            tx.commit()?;
+            Ok(Json(json!({ "ok": true })))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+pub struct VoteInput {
+    choice: String,
+}
+
+/// Casts or changes a vote while the motion is open. Only members who
+/// could vote when it opened and still hold a seat in the body vote; one
+/// vote per person. Every vote and change goes into the history.
+pub async fn vote(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Json(input): Json<VoteInput>,
+) -> AppResult<Json<Value>> {
+    if !matches!(input.choice.as_str(), "yes" | "no" | "abstain") {
+        return Err(AppError::bad("Vote yes, no or abstain."));
+    }
+    state
+        .db
+        .call(move |conn| {
+            settle(conn)?;
+            let m = load_row(conn, id)?;
+            if !can_see(conn, &user, &m)? {
+                return Err(AppError::NotFound);
+            }
+            if m.status != "open" || m.closes_at.as_ref().is_some_and(|c| *c <= now()) {
+                return Err(AppError::bad("Voting on this motion has closed."));
+            }
+            if !m.electorate.contains(&user.id) || !members(conn, m.body_id)?.contains(&user.id) {
+                return Err(AppError::Forbidden);
+            }
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO votes (motion_id, user_id, choice, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (motion_id, user_id) DO UPDATE SET choice = excluded.choice, at = excluded.at",
+                params![id, user.id, input.choice, now()],
+            )?;
+            activity::log(
+                &tx,
+                Some(user.id),
+                Act::studio(
+                    "motion.voted",
+                    &public_title(&m),
+                    if m.visibility == "body" {
+                        String::new()
+                    } else {
+                        input.choice.clone()
+                    },
+                ),
+            )?;
+            tx.commit()?;
+            settle(conn)?;
+            Ok(Json(json!({ "ok": true })))
+        })
+        .await
+}
+
+/// Ids of open motions this person can vote on and hasn't, for the
+/// overview's "Needs attention".
+pub fn waiting_on(conn: &Connection, user_id: i64) -> AppResult<BTreeSet<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT m.id, m.body_id, m.electorate FROM motions m
+         WHERE m.status = 'open' AND m.closes_at > ?1
+           AND NOT EXISTS (SELECT 1 FROM votes v WHERE v.motion_id = m.id AND v.user_id = ?2)",
+    )?;
+    let rows: Vec<(i64, i64, String)> = stmt
+        .query_map(params![now(), user_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut out = BTreeSet::new();
+    for (id, body, electorate) in rows {
+        let e: Vec<i64> = serde_json::from_str(&electorate).unwrap_or_default();
+        if e.contains(&user_id) && members(conn, body)?.contains(&user_id) {
+            out.insert(id);
+        }
+    }
+    Ok(out)
+}
+
+/// How many open motions are waiting for this person's vote.
+pub async fn waiting(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    state
+        .db
+        .call(move |conn| {
+            settle(conn)?;
+            Ok(Json(json!({ "ids": waiting_on(conn, user.id)? })))
+        })
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quorum_counts_abstentions() {
+        assert!(!decide(4, 1, 0, 0, 50, 50, None).passed);
+        assert!(decide(4, 1, 0, 1, 50, 50, None).passed);
+        assert!(!decide(4, 0, 0, 2, 50, 50, None).passed);
+        assert!(!decide(0, 0, 0, 0, 50, 50, None).passed);
+    }
+
+    #[test]
+    fn majority_and_two_thirds() {
+        assert!(decide(5, 3, 2, 0, 50, 50, None).passed);
+        assert!(!decide(5, 2, 3, 0, 50, 50, None).passed);
+        // Two thirds: exactly 2 of 3 passes, 3 of 5 does not.
+        assert!(decide(3, 2, 1, 0, 50, TWO_THIRDS, None).passed);
+        assert!(!decide(5, 3, 2, 0, 50, TWO_THIRDS, None).passed);
+        assert!(decide(5, 4, 1, 0, 50, TWO_THIRDS, None).passed);
+        // Abstentions don't count against.
+        assert!(decide(5, 2, 1, 2, 50, TWO_THIRDS, None).passed);
+    }
+
+    #[test]
+    fn ties_go_to_the_studio_leads_vote_only() {
+        assert!(!decide(4, 2, 2, 0, 50, 50, None).passed);
+        assert!(decide(4, 2, 2, 0, 50, 50, Some("yes")).passed);
+        assert!(!decide(4, 2, 2, 0, 50, 50, Some("no")).passed);
+        assert!(!decide(4, 2, 2, 0, 50, 50, Some("abstain")).passed);
+        // No veto: a clear majority stands whatever the studio lead voted.
+        assert!(decide(5, 3, 2, 0, 50, 50, Some("no")).passed);
+        // No casting vote on a two-thirds motion.
+        assert!(!decide(4, 2, 2, 0, 50, TWO_THIRDS, Some("yes")).passed);
+    }
+}

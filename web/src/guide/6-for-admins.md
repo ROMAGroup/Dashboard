@@ -24,6 +24,12 @@ People who can appoint pick **Appoint someone** on a position, and **End term** 
 
 You can only make, change or fill a position that gives permissions you have yourself. A position nobody holds can be archived; its history stays.
 
+## Bodies
+
+A body is a board, council or committee whose members vote. Make one under **Governance > New body** and set its rule: how many members must vote, the share of yes votes needed (50 means more yes than no), and how many days voting stays open. Then, when making or editing a position, choose the body under **Seat on a body**; whoever holds that position is a member.
+
+Appoint the body's first members directly. Once it opens its first motion, its seats change only by motion, though anyone can still step down. Changing a body's rule affects motions opened afterwards, not ones already open. People with **Propose in any body** can propose motions in a body they don't sit on, but only members vote.
+
 ## Teams
 
 **Teams** in the left menu lists every team. A team has members, a lead, and the tags it follows. Anything assigned to the team or tagged with a followed tag shows on the team's page.

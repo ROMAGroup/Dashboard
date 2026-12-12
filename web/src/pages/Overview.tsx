@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, CalendarCheck, CircleGauge, Pin, Target } from "lucide-react";
+import { Check, CalendarCheck, CircleGauge, Gavel, Pin, Target } from "lucide-react";
 import { useQuery } from "../api";
 import { useApp } from "../context";
 import { addDays, dayKey, entryWhen, fmt, occursOn, relativeDay, startOfDay } from "../lib/dates";
@@ -36,6 +36,8 @@ export function Overview({ teamId }: { teamId?: number }) {
   const activity = useQuery<Activity[]>(scope("/activity?limit=10"));
   // Only the main overview tracks what you've seen; team pages don't.
   const latest = useQuery<Activity[]>(teamId ? null : "/activity?limit=50");
+  const ballots = useQuery<{ ids: number[] }>(teamId ? null : "/motions/waiting");
+  const toVote = ballots.data?.ids.length ?? 0;
   const [seenId, setSeenId] = useState(() => readSeen(me.id));
   const newest = latest.data?.[0]?.id;
   useEffect(() => {
@@ -71,6 +73,7 @@ export function Overview({ teamId }: { teamId?: number }) {
   const summary: string[] = [];
   if (upcoming.data) summary.push(thisWeek === 0 ? "Nothing scheduled this week" : `${thisWeek} thing${thisWeek === 1 ? "" : "s"} on the calendar this week`);
   if (atRiskGoals.length) summary.push(`${atRiskGoals.length} goal${atRiskGoals.length === 1 ? "" : "s"} need${atRiskGoals.length === 1 ? "s" : ""} attention`);
+  if (toVote) summary.push(`${toVote} motion${toVote === 1 ? "" : "s"} waiting for your vote`);
   if (fresh.length) summary.push(`${fresh.length === 50 ? "50+" : fresh.length} change${fresh.length === 1 ? "" : "s"} since your last visit`);
   if (warnMonitors.length) summary.push(`${warnMonitors.length} monitor${warnMonitors.length === 1 ? " is" : "s are"} out of range`);
 
@@ -160,9 +163,17 @@ export function Overview({ teamId }: { teamId?: number }) {
         </div>
 
         <div className="col-side">
-          {(atRiskGoals.length > 0 || warnMonitors.length > 0) && (
+          {(atRiskGoals.length > 0 || warnMonitors.length > 0 || toVote > 0) && (
             <Section title="Needs attention" className="attention">
               <div className="rows">
+                {toVote > 0 && (
+                  <Link className="ballot-row" to="/governance">
+                    <Gavel size={16} aria-hidden />
+                    <span>
+                      {toVote} motion{toVote === 1 ? " is" : "s are"} waiting for your vote
+                    </span>
+                  </Link>
+                )}
                 {[...warnMonitors, ...atRiskGoals].map((e) => (
                   <EntryRow key={e.id} e={e} />
                 ))}

@@ -4,6 +4,7 @@ pub mod admin;
 pub mod calendar;
 pub mod entries;
 pub mod info_types;
+pub mod motions;
 pub mod positions;
 pub mod roles;
 pub mod teams;
@@ -57,6 +58,16 @@ pub fn api() -> Router<AppState> {
         .route("/positions/{key}/archive", post(positions::archive))
         .route("/positions/{key}/terms", post(positions::appoint))
         .route("/positions/{key}/terms/{id}/end", post(positions::end_term))
+        .route(
+            "/bodies",
+            get(motions::list_bodies).post(motions::create_body),
+        )
+        .route("/bodies/{id}", put(motions::update_body))
+        .route("/motions", get(motions::list).post(motions::create))
+        .route("/motions/waiting", get(motions::waiting))
+        .route("/motions/{id}/open", post(motions::open))
+        .route("/motions/{id}/withdraw", post(motions::withdraw))
+        .route("/motions/{id}/vote", post(motions::vote))
         .route("/teams", get(teams::list).post(teams::create))
         .route("/teams/{id}", put(teams::update).delete(teams::remove))
         .route("/teams/{id}/members", put(teams::set_member))

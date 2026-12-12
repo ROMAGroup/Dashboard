@@ -97,6 +97,11 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
         "Appoint to positions",
         "Put someone in a position or end their term directly, without a vote.",
     ),
+    (
+        "governance.propose",
+        "Propose in any body",
+        "Propose motions in any body, not only those they sit on.",
+    ),
 ];
 
 pub const ADMIN_ROLE: &str = "admin";

@@ -45,11 +45,33 @@ export function describeAction(a: Activity): string {
       return `appointed ${a.detail}`;
     case "position.ended":
       return `ended the term of ${a.detail}`;
+    case "body.created":
+      return "created the body";
+    case "body.updated":
+      return "edited the body";
+    case "motion.opened":
+      return "opened voting on";
+    case "motion.voted":
+      return a.detail ? `voted ${a.detail} on` : "voted on";
+    case "motion.withdrawn":
+      return "withdrew";
+    case "motion.passed":
+      return "passed";
+    case "motion.failed":
+      return "failed";
     case "google.sync":
       return `synced Google Calendar: ${a.detail}`;
     default:
       return a.detail || a.action.replace(/[._]/g, " ");
   }
+}
+
+/** Who to name when nobody did it by hand. */
+function actorless(a: Activity) {
+  if (a.action.startsWith("google")) return "Google Calendar";
+  if (a.action === "motion.passed" || a.action === "motion.failed") return "The motion";
+  if (a.action.startsWith("position.")) return "A vote";
+  return "Someone";
 }
 
 export function ActivityList({ items, compact = false }: { items: Activity[]; compact?: boolean }) {
@@ -59,10 +81,10 @@ export function ActivityList({ items, compact = false }: { items: Activity[]; co
     <ol className={`activity ${compact ? "is-compact" : ""}`}>
       {items.map((a) => (
         <li key={a.id}>
-          <Avatar name={a.actor_name ?? "Sync"} size={compact ? 20 : 26} />
+          <Avatar name={a.actor_name ?? actorless(a)} size={compact ? 20 : 26} />
           <div className="activity-text">
             <p>
-              <strong>{a.actor_name ?? (a.action.startsWith("google") ? "Google Calendar" : "Someone")}</strong> {describeAction(a)}
+              <strong>{a.actor_name ?? actorless(a)}</strong> {describeAction(a)}
               {a.entry_id && a.entry_title !== "(deleted)" ? (
                 <>
                   {" "}

@@ -151,7 +151,12 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
     let ahead = |days: i64| ts(chrono::Utc::now() + chrono::Duration::days(days));
     tx.execute(
         "UPDATE positions SET permissions = ?1 WHERE key = 'studio-lead'",
-        [r#"["governance.manage","governance.appoint"]"#],
+        [r#"["governance.manage","governance.appoint","governance.propose"]"#],
+    )?;
+    tx.execute(
+        "INSERT INTO bodies (id, name, kind, description, quorum_pct, threshold_pct, window_days, created_at)
+         VALUES (1, 'Board', 'board', 'Votes on the studio''s big decisions and fills its own seats.', 50, 50, 7, ?1)",
+        [&n],
     )?;
     tx.execute(
         "INSERT INTO positions (key, name, description, seats, permissions, term_days, created_at) VALUES
@@ -179,6 +184,34 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
         "INSERT INTO position_terms (position_key, user_id, started_at, ended_at, how, appointed_by, ended_by, end_reason)
          VALUES ('board-member', 2, ?1, ?2, 'appointed', 1, 1, 'Stepped down to focus on the engine')",
         params![ago(400), ago(200)],
+    )?;
+    tx.execute(
+        "UPDATE positions SET body_id = 1 WHERE key = 'board-member'",
+        [],
+    )?;
+    // Motions: one decided, one waiting for Avery's vote.
+    tx.execute(
+        "INSERT INTO motions (id, body_id, title, text, kind, proposer_id, visibility, status, created_at,
+           opened_at, closes_at, decided_at, quorum_pct, threshold_pct, electorate, yes, no, abstain, outcome)
+         VALUES (1, 1, 'Hold a playtest every second Friday', 'Everyone plays the current build together for an hour.',
+           'general', 4, 'studio', 'passed', ?1, ?1, ?2, ?3, 50, 50, '[1,4]', 2, 0, 0,
+           'Passed (2 yes, 0 no, 0 abstained; needed more yes than no).')",
+        params![ago(30), ago(23), ago(29)],
+    )?;
+    tx.execute(
+        "INSERT INTO votes (motion_id, user_id, choice, at) VALUES (1, 1, 'yes', ?1), (1, 4, 'yes', ?1)",
+        [ago(29)],
+    )?;
+    tx.execute(
+        "INSERT INTO motions (id, body_id, title, text, kind, position_key, user_id, proposer_id, visibility,
+           status, created_at, opened_at, closes_at, quorum_pct, threshold_pct, electorate)
+         VALUES (2, 1, 'Seat Sol on the Board', 'Sol has led art reviews all year; the third seat is empty.',
+           'appoint', 'board-member', 3, 4, 'studio', 'open', ?1, ?1, ?2, 50, 50, '[1,4]')",
+        params![ago(2), ahead(5)],
+    )?;
+    tx.execute(
+        "INSERT INTO votes (motion_id, user_id, choice, at) VALUES (2, 4, 'yes', ?1)",
+        [ago(1)],
     )?;
 
     let team = |name: &str, kind: &str, desc: &str, color: &str, tags: Value| -> AppResult<i64> {
