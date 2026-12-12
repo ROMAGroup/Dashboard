@@ -1024,3 +1024,60 @@ async fn custom_roles_grant_exactly_their_permissions() {
         .collect();
     assert_eq!(&keys[..3], &["admin", "member", "viewer"]);
 }
+
+#[tokio::test]
+async fn lists_show_each_monitors_newest_readings_oldest_first() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut ids = vec![];
+    for title in ["Build size", "Load time"] {
+        let m = a
+            .post(
+                "/api/entries",
+                json!({ "kind": "monitor", "title": title, "data": { "warn_above": 60 } }),
+            )
+            .await
+            .body;
+        ids.push(m["id"].as_i64().unwrap());
+    }
+    // More readings than a list shows (60), logged in the same second, so
+    // the order also rests on the tie-break.
+    for v in 0..65 {
+        a.post(
+            &format!("/api/entries/{}/readings", ids[0]),
+            json!({ "value": v }),
+        )
+        .await;
+    }
+    a.post(
+        &format!("/api/entries/{}/readings", ids[1]),
+        json!({ "value": 1 }),
+    )
+    .await;
+    let list = a.get("/api/entries?kind=monitor&sort=title").await.body;
+    let by_id = |id: i64| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let big = by_id(ids[0]);
+    let values: Vec<f64> = big["readings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["value"].as_f64().unwrap())
+        .collect();
+    assert_eq!(values.len(), 60);
+    assert_eq!(values[0], 5.0);
+    assert_eq!(values[59], 64.0);
+    assert_eq!(
+        big["status"], "warn",
+        "status comes from the newest reading"
+    );
+    let small = by_id(ids[1]);
+    assert_eq!(small["readings"].as_array().unwrap().len(), 1);
+    assert_eq!(small["status"], "ok");
+}
