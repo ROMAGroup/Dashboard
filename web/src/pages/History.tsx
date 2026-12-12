@@ -33,6 +33,18 @@ export function describeAction(a: Activity): string {
     case "team.member":
     case "team.member_removed":
       return a.detail;
+    case "position.created":
+      return "created the position";
+    case "position.updated":
+      return "edited the position";
+    case "position.archived":
+      return "archived the position";
+    case "position.restored":
+      return "restored the position";
+    case "position.appointed":
+      return `appointed ${a.detail}`;
+    case "position.ended":
+      return `ended the term of ${a.detail}`;
     case "google.sync":
       return `synced Google Calendar: ${a.detail}`;
     default:

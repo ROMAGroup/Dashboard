@@ -87,6 +87,16 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
         "Export data",
         "Download a JSON export of everything.",
     ),
+    (
+        "governance.manage",
+        "Manage positions",
+        "Create, edit and archive positions, and choose what each one allows.",
+    ),
+    (
+        "governance.appoint",
+        "Appoint to positions",
+        "Put someone in a position or end their term directly, without a vote.",
+    ),
 ];
 
 pub const ADMIN_ROLE: &str = "admin";
@@ -117,6 +127,53 @@ pub fn check_role(conn: &Connection, key: &str) -> AppResult<String> {
     found.ok_or_else(|| AppError::bad("That role doesn't exist."))
 }
 
+/// A position a person holds right now.
+#[derive(Clone, Debug, Serialize)]
+pub struct HeldPosition {
+    pub key: String,
+    pub name: String,
+}
+
+/// Positions held now: terms not ended and not run out. `user_id` None
+/// means everyone's, as (user_id, position) pairs.
+pub fn held_positions(
+    conn: &Connection,
+    user_id: Option<i64>,
+) -> AppResult<Vec<(i64, HeldPosition, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT t.user_id, p.key, p.name, p.permissions
+         FROM position_terms t JOIN positions p ON p.key = t.position_key
+         WHERE t.ended_at IS NULL AND (t.ends_at IS NULL OR t.ends_at > ?1)
+           AND p.archived = 0 AND (?2 IS NULL OR t.user_id = ?2)
+         ORDER BY p.name COLLATE NOCASE",
+    )?;
+    let rows = stmt
+        .query_map(params![now(), user_id], |r| {
+            Ok((
+                r.get(0)?,
+                HeldPosition {
+                    key: r.get(1)?,
+                    name: r.get(2)?,
+                },
+                r.get(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Permission keys stored on a position, in catalogue order, unknown keys
+/// dropped.
+pub fn position_permissions(stored: &str) -> Vec<String> {
+    let list: Vec<String> = serde_json::from_str(stored).unwrap_or_default();
+    PERMISSIONS
+        .iter()
+        .map(|(k, _, _)| *k)
+        .filter(|k| list.iter().any(|x| x == k))
+        .map(String::from)
+        .collect()
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Membership {
     pub team_id: i64,
@@ -134,8 +191,12 @@ pub struct CurrentUser {
     /// Role key, e.g. "admin" or a custom role's key.
     pub role: String,
     pub role_name: String,
+    /// The role's permissions plus those of every position held now.
     pub permissions: Vec<String>,
+    /// Only the role's: what this person has without their positions.
+    pub role_permissions: Vec<String>,
     pub teams: Vec<Membership>,
+    pub positions: Vec<HeldPosition>,
 }
 
 impl CurrentUser {
@@ -219,15 +280,31 @@ pub fn load_user(conn: &Connection, user_id: i64) -> AppResult<Option<CurrentUse
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let role_perms = role_permissions(&role, &stored);
+    let held = held_positions(conn, Some(id))?;
+    let mut extra: Vec<String> = held
+        .iter()
+        .flat_map(|(_, _, p)| position_permissions(p))
+        .collect();
+    extra.extend(role_perms.iter().cloned());
+    // Catalogue order, no duplicates. Positions only ever add.
+    let permissions = PERMISSIONS
+        .iter()
+        .map(|(k, _, _)| *k)
+        .filter(|k| extra.iter().any(|x| x == k))
+        .map(String::from)
+        .collect();
     Ok(Some(CurrentUser {
         id,
         email,
         name,
         title,
-        permissions: role_permissions(&role, &stored),
+        permissions,
+        role_permissions: role_perms,
         role,
         role_name,
         teams,
+        positions: held.into_iter().map(|(_, p, _)| p).collect(),
     }))
 }
 
@@ -424,7 +501,9 @@ mod tests {
             role: "member".into(),
             role_name: "Member".into(),
             permissions: role_permissions("member", r#"["entries.create"]"#),
+            role_permissions: vec![],
             teams: vec![],
+            positions: vec![],
         };
         assert_eq!(
             u.visibility_sql("e"),

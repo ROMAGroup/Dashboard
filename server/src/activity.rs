@@ -17,6 +17,20 @@ pub struct Act<'a> {
 }
 
 impl<'a> Act<'a> {
+    /// A row everyone signed in may read: studio-wide records such as who
+    /// holds which position.
+    pub fn studio(action: &'a str, title: &'a str, detail: String) -> Self {
+        Act {
+            action,
+            entry_id: None,
+            entry_kind: None,
+            entry_title: title,
+            visibility: "studio",
+            team_id: None,
+            detail,
+        }
+    }
+
     /// An admin-only row about accounts or settings.
     pub fn admin(action: &'a str, title: &'a str, detail: String) -> Self {
         Act {

@@ -4031,3 +4031,68 @@ details[open] > summary.suite-head::after {
   display: inline-block;
   margin-top: var(--s-2);
 }
+
+/* ---------- governance ---------- */
+
+.position {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.holders {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+.holder {
+  padding: 8px 10px;
+}
+
+.holder + .holder {
+  border-top: 1px solid var(--line);
+}
+
+.holder-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--t-md);
+}
+
+.holder-name {
+  font-weight: 500;
+}
+
+.end-term,
+.appoint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+  max-width: 420px;
+}
+
+.past-terms summary {
+  cursor: pointer;
+  font-size: var(--t-sm);
+  color: var(--text-2);
+  width: fit-content;
+}
+
+.past-terms ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: var(--s-2);
+  font-size: var(--t-sm);
+}
+
+.past-terms li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}

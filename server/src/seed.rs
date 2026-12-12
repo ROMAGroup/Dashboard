@@ -146,6 +146,41 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
         });
     }
 
+    // Positions: the studio lead seat (from the migration) and two more.
+    let ago = |days: i64| ts(chrono::Utc::now() - chrono::Duration::days(days));
+    let ahead = |days: i64| ts(chrono::Utc::now() + chrono::Duration::days(days));
+    tx.execute(
+        "UPDATE positions SET permissions = ?1 WHERE key = 'studio-lead'",
+        [r#"["governance.manage","governance.appoint"]"#],
+    )?;
+    tx.execute(
+        "INSERT INTO positions (key, name, description, seats, permissions, term_days, created_at) VALUES
+         ('art-director', 'Art director', 'Owns the look of the game and signs off on art.', 1, ?1, 365, ?3),
+         ('board-member', 'Board member', 'One of the people who vote on the studio''s big decisions.', 3, ?2, 730, ?3)",
+        params![
+            r#"["entries.view_all"]"#,
+            r#"["entries.view_all"]"#,
+            n
+        ],
+    )?;
+    for (key, user, start, ends) in [
+        ("studio-lead", 1, ago(300), None),
+        ("art-director", 3, ago(355), Some(ahead(10))),
+        ("board-member", 1, ago(200), Some(ahead(530))),
+        ("board-member", 4, ago(200), Some(ahead(530))),
+    ] {
+        tx.execute(
+            "INSERT INTO position_terms (position_key, user_id, started_at, ends_at, how, appointed_by)
+             VALUES (?1, ?2, ?3, ?4, 'appointed', 1)",
+            params![key, user, start, ends],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO position_terms (position_key, user_id, started_at, ended_at, how, appointed_by, ended_by, end_reason)
+         VALUES ('board-member', 2, ?1, ?2, 'appointed', 1, 1, 'Stepped down to focus on the engine')",
+        params![ago(400), ago(200)],
+    )?;
+
     let team = |name: &str, kind: &str, desc: &str, color: &str, tags: Value| -> AppResult<i64> {
         tx.execute(
             "INSERT INTO teams (name, kind, description, color, followed_tags, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

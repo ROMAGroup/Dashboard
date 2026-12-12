@@ -9,6 +9,7 @@ import {
   LifeBuoy,
   History as HistoryIcon,
   Info,
+  Landmark,
   LayoutDashboard,
   LogOut,
   Menu as MenuIcon,
@@ -48,6 +49,7 @@ const NAV = [
   { to: "/timeline", label: "Timeline", icon: GanttChart },
   { to: "/calendar", label: "Calendar", icon: CalendarRange },
   { to: "/projects", label: "Software health", icon: Activity },
+  { to: "/governance", label: "Governance", icon: Landmark },
 ];
 const LIBRARY = [
   { to: "/notes", label: "Notes", icon: NotebookPen },

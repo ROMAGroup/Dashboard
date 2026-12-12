@@ -60,6 +60,13 @@ not a record visibility and stays text.
   export). Admin (always everything), Member and Viewer are built in; people
   with "manage people and roles" add more in Settings > Roles. Code checks
   permissions, never role names. Nobody can grant a permission they lack.
+- Positions (`positions`, `position_terms`) are seats held for a term. A
+  person's permissions are their role's plus those of every position they
+  hold now (`auth::load_user`); a term counts while `ended_at` is empty and
+  `ends_at` is empty or still ahead, so a set term ends by itself with no
+  job. Creating, changing, filling or emptying a position needs every
+  permission it grants. Terms are never deleted; deactivating an account
+  ends its terms. Who holds what is studio-wide, and so is its history.
 - Visibility: `studio` (everyone) or `team` (that team's members and admins).
   Health projects can also be `public` (readable without signing in).
   `auth::visibility_sql` is the single filter used by every read path.
