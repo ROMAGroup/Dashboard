@@ -3,7 +3,8 @@ import { Archive, ArchiveRestore, Landmark, Plus, UserPlus } from "lucide-react"
 import { api, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { daysUntil } from "../lib/dates";
-import type { Permission, PermissionDef, PositionDef, RoleDef, Term } from "../types";
+import type { Body, Permission, PermissionDef, PositionDef, RoleDef, Term } from "../types";
+import { BodiesSection, MotionsSection } from "./Motions";
 import { PageHeader, Section } from "../components/Page";
 import { Avatar, Badge, Button, ConfirmButton, Empty, ErrorNote, Field, Skeleton, toast } from "../components/ui";
 
@@ -17,6 +18,8 @@ export function Governance() {
   const { can } = useApp();
   const { data, loading } = useQuery<{ positions: PositionDef[] }>("/positions");
   const perms = useQuery<{ roles: RoleDef[]; permissions: PermissionDef[] }>("/roles").data?.permissions ?? [];
+  const bodiesQ = useQuery<{ bodies: Body[] }>("/bodies");
+  const bodies = bodiesQ.data?.bodies ?? [];
   const [creating, setCreating] = useState(false);
   const positions = data?.positions ?? [];
   const active = positions.filter((p) => !p.archived);
@@ -25,7 +28,7 @@ export function Governance() {
     <div className="page narrow">
       <PageHeader
         title="Governance"
-        lead="The studio's positions and who holds them. A position can come with extra permissions, which its holders have for as long as they hold it."
+        lead="Who holds which position, and what the studio's bodies are voting on. A position can come with extra permissions, which its holders have for as long as they hold it."
         actions={
           can("governance.manage") &&
           !creating && (
@@ -37,9 +40,11 @@ export function Governance() {
       />
       {creating && (
         <div className="inline-panel">
-          <PositionForm perms={perms} onDone={() => setCreating(false)} />
+          <PositionForm perms={perms} bodies={bodies} onDone={() => setCreating(false)} />
         </div>
       )}
+      <MotionsSection bodies={bodies} positions={positions} />
+      <BodiesSection bodies={bodies} positions={positions} loading={bodiesQ.loading && !bodiesQ.data} />
       <Section title="Positions">
         {loading && !data ? (
           <Skeleton />
@@ -50,7 +55,7 @@ export function Governance() {
         ) : (
           <ul className="role-list">
             {active.map((p) => (
-              <PositionItem key={p.key} p={p} perms={perms} />
+              <PositionItem key={p.key} p={p} perms={perms} bodies={bodies} />
             ))}
           </ul>
         )}
@@ -59,7 +64,7 @@ export function Governance() {
         <Section title="Archived">
           <ul className="role-list">
             {archived.map((p) => (
-              <PositionItem key={p.key} p={p} perms={perms} />
+              <PositionItem key={p.key} p={p} perms={perms} bodies={bodies} />
             ))}
           </ul>
         </Section>
@@ -72,8 +77,8 @@ function permLabels(keys: Permission[], perms: PermissionDef[]) {
   return keys.map((k) => perms.find((x) => x.key === k)?.label ?? k).join(" · ");
 }
 
-function PositionItem({ p, perms }: { p: PositionDef; perms: PermissionDef[] }) {
-  const { can, users, userName } = useApp();
+function PositionItem({ p, perms, bodies }: { p: PositionDef; perms: PermissionDef[]; bodies: Body[] }) {
+  const { me, can, users, userName } = useApp();
   const [editing, setEditing] = useState(false);
   const [appointing, setAppointing] = useState(false);
   const m = useMutation();
@@ -82,10 +87,11 @@ function PositionItem({ p, perms }: { p: PositionDef; perms: PermissionDef[] }) 
   const manage = can("governance.manage") && within;
   const appoint = can("governance.appoint") && within && !p.archived;
   const full = p.holders.length >= p.seats;
+  const body = bodies.find((b) => b.id === p.body_id);
   if (editing) {
     return (
       <li className="role-item">
-        <PositionForm position={p} perms={perms} onDone={() => setEditing(false)} />
+        <PositionForm position={p} perms={perms} bodies={bodies} onDone={() => setEditing(false)} />
       </li>
     );
   }
@@ -98,6 +104,7 @@ function PositionItem({ p, perms }: { p: PositionDef; perms: PermissionDef[] }) 
           {p.holders.length} of {p.seats} {p.seats === 1 ? "seat" : "seats"} filled
         </span>
         {p.term_days && <span className="muted">{termLabel(p.term_days)}</span>}
+        {body && <Badge tone="muted">Seat on {body.name}</Badge>}
         <span className="grow" />
         {manage && !p.archived && (
           <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
@@ -123,7 +130,7 @@ function PositionItem({ p, perms }: { p: PositionDef; perms: PermissionDef[] }) 
       {p.holders.length > 0 && (
         <ul className="holders">
           {p.holders.map((t) => (
-            <HolderRow key={t.id} position={p} term={t} name={userName(t.user_id)} canEnd={appoint} />
+            <HolderRow key={t.id} position={p} term={t} name={userName(t.user_id)} canEnd={appoint} self={t.user_id === me.id} />
           ))}
         </ul>
       )}
@@ -168,7 +175,7 @@ function termLabel(days: number) {
   return `${days}-day term`;
 }
 
-function HolderRow({ position, term, name, canEnd }: { position: PositionDef; term: Term; name: string; canEnd: boolean }) {
+function HolderRow({ position, term, name, canEnd, self }: { position: PositionDef; term: Term; name: string; canEnd: boolean; self: boolean }) {
   const [ending, setEnding] = useState(false);
   const [reason, setReason] = useState("");
   const m = useMutation();
@@ -187,21 +194,22 @@ function HolderRow({ position, term, name, canEnd }: { position: PositionDef; te
         <Avatar name={name} size={24} />
         <span className="holder-name">{name}</span>
         <span className="muted num">since {day(term.started_at)}</span>
+        {term.how === "motion" && <span className="muted">by vote</span>}
         {left !== null && left <= SOON_DAYS ? (
           <Badge tone="warn">{left <= 0 ? "Ends today" : `Ends in ${left} ${left === 1 ? "day" : "days"}`}</Badge>
         ) : term.ends_at ? (
           <span className="muted num">until {day(term.ends_at)}</span>
         ) : null}
         <span className="grow" />
-        {canEnd && !ending && (
+        {(canEnd || self) && !ending && (
           <Button size="sm" variant="ghost" onClick={() => setEnding(true)}>
-            End term
+            {self ? "Step down" : "End term"}
           </Button>
         )}
       </div>
       {ending && (
         <form className="end-term" onSubmit={end}>
-          <Field label={`Why ${name}'s term ends`} hint="Kept in the record. Optional.">
+          <Field label={self ? "Why you're stepping down" : `Why ${name}'s term ends`} hint="Kept in the record. Optional.">
             {(id) => <input id={id} maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Stepped down" autoFocus />}
           </Field>
           <div className="form-actions">
@@ -258,8 +266,9 @@ function AppointForm({ position, candidates, onDone }: { position: PositionDef; 
   );
 }
 
-function PositionForm({ position, perms, onDone }: { position?: PositionDef; perms: PermissionDef[]; onDone: () => void }) {
+function PositionForm({ position, perms, bodies, onDone }: { position?: PositionDef; perms: PermissionDef[]; bodies: Body[]; onDone: () => void }) {
   const { can } = useApp();
+  const [bodyId, setBodyId] = useState(position?.body_id ? String(position.body_id) : "");
   const [name, setName] = useState(position?.name ?? "");
   const [description, setDescription] = useState(position?.description ?? "");
   const [seats, setSeats] = useState(String(position?.seats ?? 1));
@@ -274,6 +283,7 @@ function PositionForm({ position, perms, onDone }: { position?: PositionDef; per
       seats: Number(seats),
       term_days: term.trim() ? Number(term) : null,
       permissions: chosen,
+      body_id: bodyId ? Number(bodyId) : null,
     };
     const r = await m.run(() => (position ? api.put(`/positions/${position.key}`, body) : api.post("/positions", body)));
     if (r) {
@@ -299,6 +309,20 @@ function PositionForm({ position, perms, onDone }: { position?: PositionDef; per
           {(id) => <input id={id} type="number" inputMode="numeric" min={1} max={3650} value={term} onChange={(e) => setTerm(e.target.value)} placeholder="No end" />}
         </Field>
       </div>
+      {bodies.length > 0 && (
+        <Field label="Seat on a body" hint="Holders become members of the body and vote on its motions. Once it has voted, its seats change by motion.">
+          {(id) => (
+            <select id={id} value={bodyId} onChange={(e) => setBodyId(e.target.value)}>
+              <option value="">Not part of a body</option>
+              {bodies.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      )}
       <fieldset className="perm-grid">
         <legend>What holders can do on top of their role</legend>
         {perms.map((p) => {

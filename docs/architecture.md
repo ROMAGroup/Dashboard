@@ -67,6 +67,20 @@ not a record visibility and stays text.
   job. Creating, changing, filling or emptying a position needs every
   permission it grants. Terms are never deleted; deactivating an account
   ends its terms. Who holds what is studio-wide, and so is its history.
+- Bodies and motions (`bodies`, `motions`, `votes`; `routes/motions.rs`).
+  A position with a `body_id` is a seat on that body; its current holders
+  are the members. Opening a motion copies the body's quorum, threshold and
+  members onto it, so later rule or seat changes never touch an open vote.
+  `motions::decide` is the pure rule (quorum counts abstentions; 50 means
+  more yes than no; removals need at least 67; a simple-majority tie goes
+  the way of the studio lead's own vote). `motions::settle` runs before
+  every motion read and write and closes motions whose window ended or
+  that everyone has voted on, applying seat changes in the same
+  transaction, so there is no background job. Drafts are the proposer's
+  alone; `visibility = 'body'` motions are seen only by the proposer and
+  members, and history names them only as "A members-only motion". A body's
+  founding members are appointed directly; after its first motion opens,
+  its seats change only by motion (stepping down is always allowed).
 - Visibility: `studio` (everyone) or `team` (that team's members and admins).
   Health projects can also be `public` (readable without signing in).
   `auth::visibility_sql` is the single filter used by every read path.

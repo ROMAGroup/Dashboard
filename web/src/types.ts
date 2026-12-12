@@ -14,7 +14,8 @@ export type Permission =
   | "projects.manage"
   | "data.export"
   | "governance.manage"
-  | "governance.appoint";
+  | "governance.appoint"
+  | "governance.propose";
 
 export interface RoleDef {
   key: string;
@@ -60,8 +61,54 @@ export interface PositionDef {
   permissions: Permission[];
   term_days: number | null;
   archived: boolean;
+  /** The body whose members hold these seats, if any. */
+  body_id: number | null;
   holders: Term[];
   past: Term[];
+}
+
+/** A board, council or committee: the people holding its seats vote on motions. */
+export interface Body {
+  id: number;
+  name: string;
+  kind: "board" | "council" | "committee";
+  description: string;
+  /** Share of members who must vote, abstaining included. */
+  quorum_pct: number;
+  /** 50 means more yes than no; higher is that share of yes and no votes. */
+  threshold_pct: number;
+  window_days: number;
+}
+
+export type MotionKind = "general" | "appoint" | "remove" | "adopt" | "amend" | "repeal";
+export type VoteChoice = "yes" | "no" | "abstain";
+
+export interface Motion {
+  id: number;
+  body_id: number;
+  title: string;
+  text: string;
+  kind: MotionKind;
+  position_key: string | null;
+  user_id: number | null;
+  term_id: number | null;
+  proposer_id: number;
+  visibility: "studio" | "body";
+  status: "draft" | "open" | "passed" | "failed" | "withdrawn";
+  created_at: string;
+  opened_at: string | null;
+  closes_at: string | null;
+  decided_at: string | null;
+  quorum_pct: number | null;
+  threshold_pct: number | null;
+  /** Who could vote when it opened. */
+  electorate: number[];
+  yes: number;
+  no: number;
+  abstain: number;
+  outcome: string;
+  votes: { user_id: number; choice: VoteChoice; at: string }[];
+  can_vote: boolean;
 }
 
 export interface Membership {

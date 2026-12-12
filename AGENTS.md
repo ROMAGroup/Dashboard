@@ -53,7 +53,7 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 ## Layout
 | Path | What goes there |
 |------|-----------------|
-| `server/src/` | axum server: auth, roles, positions, entries, teams, history, ICS feed, Google sync. |
+| `server/src/` | axum server: auth, roles, positions, bodies and motions, entries, teams, history, ICS feed, Google sync. |
 | `server/migrations/` | SQL migrations, applied in order on start. Never edit a shipped one; add a new file. |
 | `server/src/agents.rs` | Agent scoreboard: OIDC upload from AgentEvals, validation, `/api/agents`. See `docs/agent-scoreboard.md`. |
 | `server/src/health/` | Software health: policy, pure engine, badges, OIDC, store, `/v1` routes. See `docs/software-health.md`. |

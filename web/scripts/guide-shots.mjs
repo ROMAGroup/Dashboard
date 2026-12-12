@@ -18,7 +18,7 @@ const go = async (p, path) => {
   await wait(p);
 };
 
-/** Each shot: where to go, what to do there, and what to capture. */
+/** Each shot: where to go, what to do there, and what to capture (`clip` or one `element`). */
 const SHOTS = [
   { name: "overview", run: (p) => go(p, "/") },
   {
@@ -71,6 +71,8 @@ const SHOTS = [
   { name: "history", run: (p) => go(p, "/history") },
   { name: "teams", run: (p) => go(p, "/teams") },
   { name: "governance", run: (p) => go(p, "/governance") },
+  // Only the first open motion, cut out of the page.
+  { name: "governance-motion", run: (p) => go(p, "/governance"), element: "li.motion" },
   { name: "settings-people", run: (p) => go(p, "/settings/people") },
   { name: "settings-roles", run: (p) => go(p, "/settings/roles") },
   { name: "settings-calendar", run: (p) => go(p, "/settings/integrations") },
@@ -144,7 +146,8 @@ for (const scheme of ["light"]) {
     for (const s of shots) {
       await s.run(p);
       const path = `${OUT}${s.name}${scheme === "dark" ? ".dark" : ""}.png`;
-      await p.screenshot({ path, clip: s.clip, animations: "disabled", caret: "hide" });
+      const opts = { path, animations: "disabled", caret: "hide" };
+      await (s.element ? p.locator(s.element).first().screenshot(opts) : p.screenshot({ ...opts, clip: s.clip }));
       if (s.after) await s.after(p);
       console.log("wrote", path.replace(OUT, "web/public/guide/"));
     }
