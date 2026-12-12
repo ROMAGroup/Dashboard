@@ -4,7 +4,8 @@ This repo is public; the running Dashboard holds private studio information.
 The design assumes an attacker can read all of this code.
 
 ## Reporting
-Found a problem? Tell Pranav privately (not in a public issue).
+Found a problem? Use GitHub's private vulnerability reporting on this repo,
+or tell the studio lead privately (not in a public issue).
 
 ## What protects the app
 | Area | How |

@@ -142,7 +142,7 @@ this order:
 Keeping the skill: update it only by re-copying markdown from upstream as
 `VENDORED.md` describes, and re-read the diff for new hooks, scripts or
 anything that runs code. Never add its `scripts/`, hooks or `settings.json`.
-Don't add other design skills without asking Pranav; taste-skill was tried and
+Don't add other design skills without asking the studio lead; taste-skill was tried and
 removed because it targets marketing sites, not app UI.
 
 ## Merging pull requests
@@ -155,7 +155,7 @@ its history. Before merging:
    re-run the checks); CI must be green on the final head.
 3. Squash and merge, then delete the branch.
 The agent that opened the PR merges it itself once CI is green: no asking
-Pranav, no human review (About's AGENTS.md).
+the studio lead, no human review (About's AGENTS.md).
 
 ## Before you open a PR
 - Both build-and-test blocks above pass; paste their last lines in the PR.
