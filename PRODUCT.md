@@ -19,6 +19,8 @@ One place where the studio's information lives and adds up:
 - **Know if the software is healthy**: CI from every ROMA repository reports
   to one place that says what's failing, since which commit, whether results
   are current and whether things got slower (docs/software-health.md).
+- **Know if the AI agents' work holds up**: which agent and model ship pull
+  requests that stay merged, and what they cost in CI (docs/agent-scoreboard.md).
 
 ## Mode
 An everyday work tool (impeccable's **Operate** mode). Success is speed,
