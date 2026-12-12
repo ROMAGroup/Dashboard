@@ -12,7 +12,38 @@ jobs:
   repo-standard:
     uses: ROMAGroup/DevelopmentHandbook/.github/workflows/repo-standard.yml@main
 
+  changes:
+    # Which parts of the repo a pull request touches, so the server and web
+    # jobs run only when their inputs changed (handbook: speed.md). Pushes to
+    # main always run everything. A job is skipped only on an explicit
+    # "false": if this job fails or says nothing, everything runs.
+    runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.diff.outputs.server }}
+      web: ${{ steps.diff.outputs.web }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "Not a pull request: run everything."
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE"...HEAD)"
+          echo "$changed"
+          touched() { if grep -qE "$1" <<<"$changed"; then echo true; else echo false; fi; }
+          # The server builds health-report from crates/; both read workflows.
+          echo "server=$(touched '^(server/|crates/health-report/|\.github/)')" >> "$GITHUB_OUTPUT"
+          echo "web=$(touched '^(web/|\.github/)')" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   server:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.server != 'false' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -31,6 +62,8 @@ jobs:
 
   crates:
     # The report format and the uploader CLI the GitHub Action builds.
+    # Always runs: it takes seconds, and a skipped matrix job would never
+    # report the per-crate checks that main's branch protection requires.
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -51,6 +84,8 @@ jobs:
       - run: cargo test --locked
 
   web:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -93,3 +128,13 @@ jobs:
             exit 1
           fi
           echo "OK"
+
+  budget:
+    # Fails a run that breaks the time budgets and shows every job's time
+    # in the run summary (handbook: speed.md).
+    needs: [repo-standard, changes, server, crates, web, guide]
+    if: ${{ !cancelled() }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ROMAGroup/DevelopmentHandbook/.github/workflows/ci-budget.yml@main

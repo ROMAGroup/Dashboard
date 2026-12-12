@@ -41,6 +41,12 @@ export DASHBOARD_DATABASE=/tmp/roma-demo.sqlite3 DASHBOARD_COOKIE_SECURE=false \
 cargo run -- seed-demo   # prints fake logins, once
 cargo run                # http://localhost:8080
 ```
+CI runs the same commands. On a PR it skips the server job when nothing under
+`server/`, `crates/health-report/` or `.github/` changed, and the web job when
+nothing under `web/` or `.github/` changed; `main` always runs everything. Slow
+jobs fail the run: handbook
+[speed.md](https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/standards/speed.md).
+
 For frontend work, run `npm run dev` in `web/` too (Vite on :5173 proxies the
 API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 
