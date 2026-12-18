@@ -4,13 +4,14 @@ import { Activity, ExternalLink, GitCommitHorizontal, Plus } from "lucide-react"
 import { api, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { timeAgo } from "../lib/dates";
-import type { ProjectHistory, ProjectListItem, ProjectStatus } from "../types";
+import type { ProjectHistory, ProjectListItem, ProjectStatus, ScSummary } from "../types";
 import { PageHeader, Section } from "../components/Page";
 import { Badge, Button, Empty, ErrorNote, Field, Skeleton } from "../components/ui";
 import { Segmented } from "../components/inputs";
 import { CheckBadge, DayStrip, HEALTH, HealthBadge, MiniTrend, Reasons, TestsCell, fmtDuration, fmtPct, sha7 } from "../components/health";
 import { CommitPage, RunPage } from "./ProjectRun";
 import { ProjectSettingsPage } from "./ProjectSettings";
+import { ScNodePage, ScOverview } from "./SourceControl";
 
 const ORDER = ["failing", "unstable", "stale", "pending", "passing", "unknown"] as const;
 
@@ -238,6 +239,9 @@ export function ProjectPage() {
   const { slug = "" } = useParams();
   const { can } = useApp();
   const status = useQuery<ProjectStatus>(`/projects/${slug}/status`);
+  // The SourceControl tab shows once an install has reported to this project.
+  const sc = useQuery<ScSummary>(`/projects/${slug}/sourcecontrol`);
+  const hasSc = !!sc.data && sc.data.instances.length + sc.data.servers.length > 0;
   const p = status.data?.project;
   if (status.error?.status === 404) {
     return (
@@ -291,6 +295,11 @@ export function ProjectPage() {
         <NavLink to={`${base}/timeline`} className={({ isActive }) => `tab ${isActive ? "is-on" : ""}`}>
           Timeline
         </NavLink>
+        {hasSc && (
+          <NavLink to={`${base}/sourcecontrol`} className={({ isActive }) => `tab ${isActive ? "is-on" : ""}`}>
+            SourceControl
+          </NavLink>
+        )}
         {can("projects.manage") && (
           <NavLink to={`${base}/settings`} className={({ isActive }) => `tab ${isActive ? "is-on" : ""}`}>
             Settings
@@ -304,6 +313,8 @@ export function ProjectPage() {
         <Route path="commits/:sha" element={<CommitPage slug={slug} />} />
         <Route path="runs/:id" element={<RunPage slug={slug} />} />
         <Route path="timeline" element={<TimelineTab slug={slug} />} />
+        <Route path="sourcecontrol" element={<ScOverview slug={slug} />} />
+        <Route path="sourcecontrol/:kind/:id" element={<ScNodePage slug={slug} />} />
         {can("projects.manage") && <Route path="settings" element={<ProjectSettingsPage slug={slug} />} />}
         <Route path="*" element={<Navigate to={base} replace />} />
       </Routes>
