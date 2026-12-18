@@ -93,6 +93,8 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
   from `web/public/icons/app-icon.svg` via `node scripts/make-icons.mjs`.
 - **The CSP stays strict** (`script-src 'self'`, no inline scripts or styles in
   HTML). Do not loosen it to make a library work; pick another library.
+- **No Python** (studio lead, 2026-12-18): no `.py` files, Python scripts or
+  Python tooling; CI's `no-python` job fails on them.
 - **Stack choice:** Rust server per the Handbook; TypeScript + React for the UI,
   because the browser is the platform and its UI tooling is far ahead of Rust's.
   Recorded in the PR that created this repo; belongs in About/decisions.md.
