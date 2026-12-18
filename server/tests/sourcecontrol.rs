@@ -507,3 +507,77 @@ async fn who_may_read_follows_the_project() {
     assert_eq!(r.headers["access-control-allow-origin"], "*");
     assert_eq!(r.body["product"]["instances"]["total"], 0);
 }
+
+#[tokio::test]
+async fn a_revoked_ingest_token_is_refused() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
+    let cookie = admin(&app).await;
+    project(&app, &cookie, "sourcecontrol", "studio").await;
+    let ingest = token(&app, &cookie, "sourcecontrol", "ingest").await;
+    assert_eq!(
+        post(&app, &ingest, &instance("aaa1", "0.2.0")).await.status,
+        StatusCode::CREATED
+    );
+    state
+        .db
+        .call(|c| {
+            c.execute(
+                "UPDATE project_tokens SET revoked_at = '2026-12-18T00:00:00Z'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        post(&app, &ingest, &instance("aaa1", "0.2.0")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn signed_out_readers_of_a_public_project_see_no_person() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let cookie = admin(&app).await;
+    project(&app, &cookie, "sourcecontrol", "public").await;
+    let ingest = token(&app, &cookie, "sourcecontrol", "ingest").await;
+    assert_eq!(
+        post(&app, &ingest, &instance("aaa1", "0.2.0")).await.status,
+        StatusCode::CREATED
+    );
+    for path in [
+        "/v1/projects/sourcecontrol/sourcecontrol",
+        "/v1/projects/sourcecontrol/sourcecontrol/instance/aaa1",
+        "/api/projects/sourcecontrol/sourcecontrol",
+    ] {
+        let r = send(&app, "GET", path, &[], None).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.text);
+        assert!(
+            !r.text.contains("\"Sam\""),
+            "{path} shows the person: {}",
+            r.text
+        );
+    }
+    // Signed in, or with the project's read token, the studio still sees who it is.
+    let r = as_admin(
+        &app,
+        &cookie,
+        "GET",
+        "/api/projects/sourcecontrol/sourcecontrol",
+        None,
+    )
+    .await;
+    assert_eq!(r.body["instances"][0]["person"], "Sam", "{}", r.text);
+    let read = token(&app, &cookie, "sourcecontrol", "read").await;
+    let auth = format!("Bearer {read}");
+    let r = send(
+        &app,
+        "GET",
+        "/v1/projects/sourcecontrol/sourcecontrol/instance/aaa1",
+        &[("authorization", &auth)],
+        None,
+    )
+    .await;
+    assert_eq!(r.body["person"], "Sam", "{}", r.text);
+}

@@ -36,8 +36,9 @@ web app <── GET /api/projects/{slug}/sourcecontrol (signed in), or /v1/... w
    dashboard-report sc instance --repo <working copy> --server <dashboard address>
    dashboard-report sc server --root <directory of hosted repos> --id <host name> --server <dashboard address>
    ```
-   `--person` (or `SC_PERSON`) names who is responsible; `--name` sets a
-   readable name; `--dry-run` prints exactly what would be sent.
+   `--person` (or `SC_PERSON`) names who is responsible (hidden from
+   signed-out readers); `--name` sets a readable name, shown to anyone who
+   can read the project; `--dry-run` prints exactly what would be sent.
 
 ## What is sent, and what never is
 - Counts and check results only: branches, commits, objects, bytes, files
@@ -83,4 +84,8 @@ They are shown, not judged: being behind is normal between pulls.
 | `GET /api/projects/{slug}/sourcecontrol` | `{project, ci, product, instances, servers, rules}`, worst first. Also under `/v1` with a read token. |
 | `GET /api/projects/{slug}/sourcecontrol/{instance\|server}/{id}` | One install, its findings and history, newest first. |
 
-Who can read follows the project's visibility, as for software health.
+Who can read follows the project's visibility, as for software health. On a
+public project, signed-out readers get every count and finding but not
+`person` (it comes back `null`), so the page is no public record of who works
+when. Signed-in people and read tokens see it. `--name` is shown to everyone,
+so don't put a person's name in it.
