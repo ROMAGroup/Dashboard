@@ -116,6 +116,8 @@ const SHOTS = [
     after: (p) => p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("roma.seen.")).forEach((k) => localStorage.removeItem(k))),
     clip: { x: 248, y: 56, width: 620, height: 400 },
   },
+  { name: "tmp-sc-phone", phone: true, run: (p) => go(p, "/projects/sourcecontrol/sourcecontrol") },
+  { name: "tmp-sc-node-phone", phone: true, run: (p) => go(p, "/projects/sourcecontrol/sourcecontrol/server/backup") },
   { name: "phone-overview", phone: true, run: (p) => go(p, "/") },
   {
     name: "phone-install",
@@ -144,7 +146,7 @@ const browser = await chromium
   .catch(() => chromium.launch({ channel: "msedge" }))
   .catch(() => chromium.launch({ channel: "chrome" }));
 const problems = [];
-for (const scheme of ["light"]) {
+for (const scheme of ["light", "dark"]) {
   for (const phone of [false, true]) {
     const shots = SHOTS.filter((s) => !!s.phone === phone && (!only.length || only.includes(s.name)));
     if (!shots.length) continue;
