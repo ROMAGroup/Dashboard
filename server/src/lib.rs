@@ -15,6 +15,7 @@ pub mod model;
 pub mod routes;
 pub mod security;
 pub mod seed;
+pub mod sourcecontrol;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -91,7 +92,12 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .nest("/api", routes::api())
-        .nest("/v1", health::routes::v1().merge(agents::v1()))
+        .nest(
+            "/v1",
+            health::routes::v1()
+                .merge(agents::v1())
+                .merge(sourcecontrol::v1()),
+        )
         .merge(health::routes::badges())
         .route("/feed/{token}", axum::routing::get(routes::calendar::feed));
 

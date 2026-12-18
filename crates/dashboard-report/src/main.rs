@@ -9,6 +9,7 @@
 //! in logs or process lists.
 
 mod parse;
+mod sc;
 
 use std::process::Command;
 use std::time::Duration;
@@ -19,6 +20,7 @@ const USAGE: &str = "dashboard-report: send a CI job's results to the ROMA Dashb
 
 USAGE:
     dashboard-report --server URL --project SLUG [OPTIONS]
+    dashboard-report sc instance|server ...   SourceControl snapshot; see `sc --help`
 
 WHAT TO SEND (all optional, repeat flags for more files; globs work):
     --junit [GROUP=]PATH    JUnit XML test results. GROUP puts the suites in a
@@ -404,10 +406,16 @@ fn build(a: &Args) -> Result<Report, String> {
 
 /// RFC 3339 UTC from the system clock, without a date library.
 fn now_rfc3339() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    rfc3339(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+    )
+}
+
+/// RFC 3339 UTC for seconds since 1970.
+fn rfc3339(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days + 719_468;
@@ -484,10 +492,10 @@ fn github_oidc(agent: &ureq::Agent, audience: &str) -> Result<Option<String>, St
     Ok(v["value"].as_str().map(str::to_string))
 }
 
-fn send(a: &Args, report: &Report) -> Result<String, String> {
-    let server = a
-        .server
-        .clone()
+/// The Dashboard's address from `--server` or DASHBOARD_URL: https, or plain
+/// http on this machine only.
+fn server_url(flag: Option<String>) -> Result<String, String> {
+    let server = flag
         .or_else(|| env("DASHBOARD_URL"))
         .ok_or("--server (or DASHBOARD_URL) is required")?
         .trim_end_matches('/')
@@ -498,6 +506,11 @@ fn send(a: &Args, report: &Report) -> Result<String, String> {
     {
         return Err("--server must be https:// (plain http only for localhost)".into());
     }
+    Ok(server)
+}
+
+fn send(a: &Args, report: &Report) -> Result<String, String> {
+    let server = server_url(a.server.clone())?;
     let agent = agent(&server);
     let audience = a.audience.clone().unwrap_or_else(|| server.clone());
     let token = match github_oidc(&agent, &audience)? {
@@ -558,6 +571,13 @@ fn send(a: &Args, report: &Report) -> Result<String, String> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("sc") {
+        if let Err(e) = sc::main(std::env::args().skip(2)) {
+            eprintln!("dashboard-report sc: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let result = parse_args().and_then(|a| {
         let report = build(&a)?;
         let summary = format!(

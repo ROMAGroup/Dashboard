@@ -118,6 +118,7 @@ pub fn api() -> Router<AppState> {
         .merge(crate::health::routes::api())
         // Agent scoreboard (read only; AgentEvals sends it to /v1)
         .merge(crate::agents::api())
+        .merge(crate::sourcecontrol::api())
 }
 
 async fn meta(State(state): State<AppState>) -> Json<Value> {

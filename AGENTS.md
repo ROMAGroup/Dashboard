@@ -54,7 +54,7 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 ## Layout
 | Path | What goes there |
 |------|-----------------|
-| `server/src/` | axum server: auth, roles, positions, bodies, motions and regulations, entries, teams, history, ICS feed, Google sync. |
+| `server/src/` | axum: auth, roles, positions, bodies, motions, regulations, entries, teams, history, ICS, Google, SourceControl. |
 | `server/migrations/` | SQL migrations, applied in order on start. Never edit a shipped one; add a new file. |
 | `server/src/agents.rs` | Agent scoreboard: OIDC upload from AgentEvals, validation, `/api/agents`. See `docs/agent-scoreboard.md`. |
 | `server/src/health/` | Software health: policy, pure engine, badges, OIDC, store, `/v1` routes. See `docs/software-health.md`. |
@@ -66,7 +66,7 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 | `scripts/guide-shots.sh` | Retakes the guide's pictures from demo data. |
 | `scripts/no-python.sh` | CI's Python ban; `no-python-test.sh` tests it. |
 | `PRODUCT.md`, `DESIGN.md` | Who the app is for and how it looks. Read before any UI change. |
-| `docs/` | Architecture, deployment, Google Calendar setup, software health. |
+| `docs/` | Architecture, deploys, Google setup, software health, SourceControl. |
 | `.claude/skills/impeccable/` | Vendored UI skill. See "UI work" below. |
 
 ## Repo-specific rules
