@@ -17,33 +17,16 @@ jobs:
 
   no-python:
     # The studio lead banned Python in Dashboard: no Python source,
-    # packaging files or scripts whose first line runs Python.
+    # notebooks, packaging files or scripts whose first line runs Python
+    # (scripts/no-python.sh, tested by scripts/no-python-test.sh).
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@v7
+      - name: test the check
+        run: bash scripts/no-python-test.sh
       - name: no Python files
-        run: |
-          shopt -s nocasematch
-          bad=0
-          while IFS= read -r -d '' f; do
-            case "${f##*/}" in
-              *.py|*.pyw|pyproject.toml|setup.py|setup.cfg|pipfile|pipfile.lock|tox.ini|.python-version|requirements*.txt)
-                echo "Python file: $f"; bad=1; continue ;;
-            esac
-            # A script without an extension: its first line names Python.
-            if [ -f "$f" ] && [ ! -L "$f" ]; then
-              first=$(head -c 128 -- "$f" | tr -d '\0') || true
-              if [[ ${first%%$'\n'*} =~ ^#!.*python ]]; then
-                echo "Python script: $f"; bad=1
-              fi
-            fi
-          done < <(git ls-files -z)
-          if [ "$bad" = 1 ]; then
-            echo "::error::Python is not allowed in Dashboard (studio lead's rule). Remove the files above."
-            exit 1
-          fi
-          echo "No Python files among $(git ls-files | wc -l) tracked files."
+        run: bash scripts/no-python.sh
 
   changes:
     # Which parts of the repo a pull request touches, so the server and web

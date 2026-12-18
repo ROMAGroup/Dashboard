@@ -64,6 +64,7 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 | `web/src/` | React + TypeScript app. `pages/` per screen, `components/` shared, `styles/` tokens then base then app. |
 | `web/src/guide/`, `web/public/guide/` | The usage guide shown under Help, and its pictures. See "Usage guide" below. |
 | `scripts/guide-shots.sh` | Retakes the guide's pictures from demo data. |
+| `scripts/no-python.sh` | CI's Python ban; `no-python-test.sh` tests it. |
 | `PRODUCT.md`, `DESIGN.md` | Who the app is for and how it looks. Read before any UI change. |
 | `docs/` | Architecture, deployment, Google Calendar setup, software health. |
 | `.claude/skills/impeccable/` | Vendored UI skill. See "UI work" below. |
@@ -93,8 +94,10 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
   from `web/public/icons/app-icon.svg` via `node scripts/make-icons.mjs`.
 - **The CSP stays strict** (`script-src 'self'`, no inline scripts or styles in
   HTML). Do not loosen it to make a library work; pick another library.
-- **No Python** (studio lead, 2026-12-18): no `.py` files, Python scripts or
-  Python tooling; CI's `no-python` job fails on them.
+- **No Python** (studio lead, 2026-12-18): no Python source, notebooks,
+  packaging files or scripts, and no Python in workflows or tooling. CI's
+  `no-python` job (`scripts/no-python.sh`) fails on the files; nothing
+  checks workflow steps yet, so don't add them.
 - **Stack choice:** Rust server per the Handbook; TypeScript + React for the UI,
   because the browser is the platform and its UI tooling is far ahead of Rust's.
   Recorded in the PR that created this repo; belongs in About/decisions.md.
