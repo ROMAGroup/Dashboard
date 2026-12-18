@@ -8,6 +8,7 @@
 //!   is the project's own rule (`health::routes::visible`).
 
 pub mod engine;
+pub mod seed;
 
 use std::net::SocketAddr;
 use std::time::Duration as StdDuration;
@@ -284,10 +285,10 @@ pub async fn node(
 /// Stores one snapshot and keeps the newest `KEEP` for its node. Returns
 /// `Err(Denied)` when the project already tracks `MAX_NODES` and this is a
 /// new one.
-fn store_snapshot(
+pub(crate) fn store_snapshot(
     c: &mut Connection,
     project_id: i64,
-    token_id: i64,
+    token_id: Option<i64>,
     s: &ScSnapshot,
     at: DateTime<Utc>,
 ) -> AppResult<()> {
@@ -443,7 +444,7 @@ pub async fn ingest(
     let (level, findings) = state
         .db
         .call(move |c| {
-            store_snapshot(c, project.id, token_id, &snap, now)?;
+            store_snapshot(c, project.id, Some(token_id), &snap, now)?;
             let nodes = load_nodes(c, project.id)?;
             Ok(engine::assess(
                 &snap,
