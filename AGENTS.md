@@ -58,7 +58,8 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 | `server/migrations/` | SQL migrations, applied in order on start. Never edit a shipped one; add a new file. |
 | `server/src/agents.rs` | Agent scoreboard: OIDC upload from AgentEvals, validation, `/api/agents`. See `docs/agent-scoreboard.md`. |
 | `server/src/health/` | Software health: policy, pure engine, badges, OIDC, store, `/v1` routes. See `docs/software-health.md`. |
-| `crates/` | `health-report` (report format, validation, sanitizing) and `dashboard-report` (CI uploader CLI). |
+| `server/src/sourcecontrol/` | SourceControl analysis: snapshot ingest, pure judging engine, product roll-up. See `docs/sourcecontrol.md`. |
+| `crates/` | `health-report` (report and SourceControl snapshot formats, validation, sanitizing) and `dashboard-report` (CI uploader CLI; `dashboard-report sc` sends SourceControl snapshots). |
 | `report-action/` | The GitHub Action that builds and runs `dashboard-report`. |
 | `server/tests/` | API integration tests, including a fake Google server. |
 | `web/src/` | React + TypeScript app. `pages/` per screen, `components/` shared, `styles/` tokens then base then app. |
