@@ -48,6 +48,11 @@ web app <── GET /api/projects/{slug}/sourcecontrol (signed in), or /v1/... w
   address or who made a commit. An instance's id is the random repository id
   in `.sc/config.json`; a server's is the name you pass with `--id`. A
   server's hosted repositories are sent by directory name.
+- An install's id shows in the page address to everyone who can see the
+  project, signed-out readers of a public one too, who never see the
+  person. So an id never carries a person's name: pick a server's `--id`
+  by what it does, not who runs it. The demo data follows this, and a test
+  checks it.
 - Fixed schema (`roma.sc-snapshot/1`), unknown fields refused, text cleaned
   and cut short (`health-report`'s `sc` module), 256 KB at most.
 

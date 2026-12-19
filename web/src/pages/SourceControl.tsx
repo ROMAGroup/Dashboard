@@ -187,6 +187,20 @@ function Split({ title, rows, label }: { title: string; rows: ScSummary["product
   );
 }
 
+/** The grey line under an install's name. A signed-out reader gets no
+ * person (null) and an agent's copy has none (""): either leaves no gap. */
+export function nodeLine(n: ScNode, latest: string | null): string {
+  return [
+    n.person,
+    `sc ${n.sc_version}${latest && n.sc_version !== latest ? ` (newest ${latest})` : ""}`,
+    OS[n.os] ?? n.os,
+    n.kind === "server" ? `${n.repos.length} repositor${n.repos.length === 1 ? "y" : "ies"}` : null,
+    `heard from ${timeAgo(n.last_seen_at)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function NodeList({ title, empty, nodes, slug, latest }: { title: string; empty: string; nodes: ScNode[]; slug: string; latest: string | null }) {
   return (
     <Section title={title}>
@@ -200,17 +214,7 @@ function NodeList({ title, empty, nodes, slug, latest }: { title: string; empty:
                 <Link className="strong truncate" to={`/projects/${slug}/sourcecontrol/${n.kind}/${encodeURIComponent(n.id)}`}>
                   {n.name}
                 </Link>
-                <span className="cell-sub">
-                  {[
-                    n.person,
-                    `sc ${n.sc_version}${latest && n.sc_version !== latest ? ` (newest ${latest})` : ""}`,
-                    OS[n.os] ?? n.os,
-                    n.kind === "server" ? `${n.repos.length} repositor${n.repos.length === 1 ? "y" : "ies"}` : null,
-                    `heard from ${timeAgo(n.last_seen_at)}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
+                <span className="cell-sub">{nodeLine(n, latest)}</span>
                 {n.findings.length > 0 && <span className="cell-sub">{n.findings.map((f) => f.text).join(" · ")}</span>}
               </span>
               <LevelBadge level={n.level} />

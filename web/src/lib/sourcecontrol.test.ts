@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ISSUE, LEVEL, aheadBehind, countLine, fmtBytes, freePct, issueName } from "../pages/SourceControl";
-import type { ScRepo } from "../types";
+import { ISSUE, LEVEL, aheadBehind, countLine, fmtBytes, freePct, issueName, nodeLine } from "../pages/SourceControl";
+import type { ScNode, ScRepo } from "../types";
 
 const repo = (o: Partial<ScRepo>): ScRepo => ({
   name: "", branches: 1, commits: 1, objects: 1, store_bytes: 1, fsck: "ok", journal: "ok", ...o,
@@ -44,5 +44,21 @@ describe("SourceControl analysis", () => {
     }
     expect(issueName("something-new")).toBe("something-new");
     expect(Object.keys(LEVEL).sort()).toEqual(["ok", "problem", "stale", "warning"]);
+  });
+
+  it("leaves no gap under an install with no person shown", () => {
+    const node = (o: Partial<ScNode>): ScNode => ({
+      kind: "instance", id: "3f9a2c71e0b45d18", name: "Engine copy", person: null, sc_version: "0.4.0", os: "linux",
+      first_seen_at: new Date().toISOString(), last_seen_at: new Date().toISOString(), generated_at: new Date().toISOString(),
+      level: "ok", findings: [], repos: [], disk: null, service: null, not_measured: [], ...o,
+    });
+    // Signed-out readers get null; an agent's copy has "".
+    for (const person of [null, ""]) {
+      const line = nodeLine(node({ person }), "0.4.0");
+      expect(line.startsWith("sc 0.4.0 · Linux · heard from"), line).toBe(true);
+      expect(line).not.toContain(" ·  · ");
+    }
+    expect(nodeLine(node({ person: "Jun Park" }), "0.4.0").startsWith("Jun Park · sc 0.4.0 · Linux")).toBe(true);
+    expect(nodeLine(node({ kind: "server", sc_version: "0.3.0" }), "0.4.0")).toContain("sc 0.3.0 (newest 0.4.0) · Linux · 0 repositories");
   });
 });
