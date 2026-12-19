@@ -2,6 +2,9 @@ name: CI
 
 on:
   pull_request:
+    # labeled and unlabeled too, so adding "guide not needed" re-runs the
+    # guide job (a re-run reuses the old event and its old labels).
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
 

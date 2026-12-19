@@ -34,6 +34,18 @@ describe("usage guide", () => {
       for (const m of t.matchAll(/\]\((\d+-[a-z0-9-]+\.md)\)/g)) expect(files, `${p} links to ${m[1]}`).toContain(m[1]);
   });
 
+  it("opens only SourceControl installs the demo data has", () => {
+    const seed = Object.values(
+      import.meta.glob("../../../server/src/sourcecontrol/seed.rs", { query: "?raw", import: "default", eager: true }) as Record<string, string>,
+    )[0];
+    expect(seed, "server/src/sourcecontrol/seed.rs").toBeTruthy();
+    const ids = new Set([...seed.matchAll(/\bid: "([^"]+)"|server\(\s*"([^"]+)"/g)].map((m) => m[1] ?? m[2]));
+    const opened = [...script.matchAll(/\/sourcecontrol\/(?:instance|server)\/([^"/?]+)/g)];
+    expect(opened.length, "the script opens an install page").toBeGreaterThan(0);
+    for (const m of opened)
+      expect(ids, `scripts/guide-shots.mjs opens ${m[1]}, which seed-demo doesn't make`).toContain(decodeURIComponent(m[1]));
+  });
+
   it("gives every picture a description", () => {
     for (const [p, t] of all) for (const m of t.matchAll(/!\[([^\]]*)\]/g)) expect(m[1].trim(), `picture without alt text in ${p}`).not.toBe("");
   });

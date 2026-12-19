@@ -603,14 +603,33 @@ fn seed_demo_fills_the_sourcecontrol_tab_without_names_in_ids() {
         let count = |k: &str| rows.iter().filter(|r| r.0 == k).count();
         assert_eq!(count("instance"), 5, "{rows:?}");
         assert_eq!(count("server"), 2, "{rows:?}");
-        for (kind, key, snaps, body) in &rows {
+        // Every demo person's name words, lower case.
+        let words: Vec<String> = rows
+            .iter()
+            .filter_map(|r| {
+                let snap: Value = serde_json::from_str(&r.3).ok()?;
+                Some(snap["person"].as_str()?.to_lowercase())
+            })
+            .flat_map(|p| p.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        for (kind, key, snaps, _) in &rows {
             assert_eq!(*snaps, 7, "{kind} {key}: a week of snapshots");
-            let snap: Value = serde_json::from_str(body).unwrap();
-            let person = snap["person"].as_str().unwrap_or("").to_lowercase();
-            for word in person.split_whitespace() {
+            // An instance's id is a random repository id, so a demo one is
+            // 16 hex digits and can't hold a name or initials; a server's
+            // is named by its job and holds no one's name.
+            if kind == "instance" {
                 assert!(
-                    !key.to_lowercase().contains(word),
-                    "{kind} id {key:?} carries {word:?} from its person"
+                    key.len() == 16
+                        && key
+                            .chars()
+                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                    "instance id {key:?} is not shaped like a random repository id"
+                );
+            }
+            for word in &words {
+                assert!(
+                    !key.to_lowercase().contains(word.as_str()),
+                    "{kind} id {key:?} carries {word:?} from a person's name"
                 );
             }
         }
