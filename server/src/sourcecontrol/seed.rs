@@ -127,7 +127,7 @@ pub fn seed(conn: &mut Connection) -> AppResult<()> {
     let ok = ScCheck::Ok;
     let insts = [
         Inst {
-            id: "repo-jun-engine",
+            id: "3f9a2c71e0b45d18",
             name: "Engine copy",
             person: "Jun Park",
             version: "0.4.0",
@@ -142,7 +142,7 @@ pub fn seed(conn: &mut Connection) -> AppResult<()> {
             free_pct: 61,
         },
         Inst {
-            id: "repo-kit-game",
+            id: "8b04e6d29c7a1f53",
             name: "Game copy",
             person: "Kit Marsh",
             version: "0.4.0",
@@ -157,7 +157,7 @@ pub fn seed(conn: &mut Connection) -> AppResult<()> {
             free_pct: 44,
         },
         Inst {
-            id: "repo-sol-art",
+            id: "c61d7f0a4e92b8e5",
             name: "Art copy",
             person: "Sol Rivera",
             version: "0.3.2",
@@ -172,7 +172,7 @@ pub fn seed(conn: &mut Connection) -> AppResult<()> {
             free_pct: 50,
         },
         Inst {
-            id: "repo-agent-ci",
+            id: "5e2b9a0c7d14f6a3",
             name: "Build agent",
             person: "",
             version: "0.4.0",
@@ -187,7 +187,7 @@ pub fn seed(conn: &mut Connection) -> AppResult<()> {
             free_pct: 4,
         },
         Inst {
-            id: "repo-avery-docs",
+            id: "a7c3e58f1b096d24",
             name: "Docs copy",
             person: "Avery Stone",
             version: "0.3.0",

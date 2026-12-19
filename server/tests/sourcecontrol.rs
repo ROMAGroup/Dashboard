@@ -581,3 +581,45 @@ async fn signed_out_readers_of_a_public_project_see_no_person() {
     .await;
     assert_eq!(r.body["person"], "Sam", "{}", r.text);
 }
+
+/// `seed-demo` fills the SourceControl tab (review of #52): five working
+/// copies and two servers, each with a week of snapshots. An install's id
+/// shows in the address to signed-out readers, who never see the person,
+/// so no demo id may carry part of the person's name.
+#[test]
+fn seed_demo_fills_the_sourcecontrol_tab_without_names_in_ids() {
+    let db = dashboard_server::db::Db::open(std::path::Path::new(":memory:")).unwrap();
+    db.with(|c| {
+        dashboard_server::seed::seed_demo(c)?;
+        let mut st = c.prepare(
+            "SELECT n.kind, n.node_key, COUNT(s.id), MAX(s.body) FROM sc_nodes n
+             JOIN projects p ON p.id = n.project_id
+             LEFT JOIN sc_snapshots s ON s.node_id = n.id
+             WHERE p.slug = 'sourcecontrol' GROUP BY n.id ORDER BY n.kind, n.node_key",
+        )?;
+        let rows: Vec<(String, String, i64, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?;
+        let count = |k: &str| rows.iter().filter(|r| r.0 == k).count();
+        assert_eq!(count("instance"), 5, "{rows:?}");
+        assert_eq!(count("server"), 2, "{rows:?}");
+        for (kind, key, snaps, body) in &rows {
+            assert_eq!(*snaps, 7, "{kind} {key}: a week of snapshots");
+            let snap: Value = serde_json::from_str(body).unwrap();
+            let person = snap["person"].as_str().unwrap_or("").to_lowercase();
+            for word in person.split_whitespace() {
+                assert!(
+                    !key.to_lowercase().contains(word),
+                    "{kind} id {key:?} carries {word:?} from its person"
+                );
+            }
+        }
+        assert!(
+            rows.iter()
+                .any(|r| r.3.contains("\"person\":\"") && !r.3.contains("\"person\":\"\"")),
+            "some demo install names a person, so the check above means something"
+        );
+        Ok(())
+    })
+    .unwrap();
+}

@@ -100,7 +100,7 @@ const SHOTS = [
   },
   { name: "health-settings", run: (p) => go(p, "/projects/engine/settings") },
   { name: "sourcecontrol", run: (p) => go(p, "/projects/sourcecontrol/sourcecontrol") },
-  { name: "sourcecontrol-node", run: (p) => go(p, "/projects/sourcecontrol/sourcecontrol/instance/repo-agent-ci") },
+  { name: "sourcecontrol-node", run: (p) => go(p, "/projects/sourcecontrol/sourcecontrol/instance/5e2b9a0c7d14f6a3") },
   {
     name: "since-visit",
     run: async (p) => {
