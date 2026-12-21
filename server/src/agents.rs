@@ -414,7 +414,7 @@ pub fn store_unverified(
 /// Made-up scoreboard for `seed-demo`: three agents on two repositories.
 pub fn demo(now: DateTime<Utc>) -> Scoreboard {
     let setups = [
-        ("claude-code", "Claude Opus 5.5"),
+        ("claude-code", "Claude Opus 5.6"),
         ("claude-code", "Claude Fable 5.2"),
         ("codex", "gpt-5.5-codex"),
         ("human", ""),
@@ -587,13 +587,13 @@ mod tests {
         json!({
             "schema": SCHEMA, "generated_at": "2026-12-12T06:00:00Z", "org": "Example",
             "window_days": 90, "repos": ["Example/Engine"], "settle_days": 14,
-            "groups": [{ "agent": "claude-code", "model": "Claude Opus 5.5", "prs": 2, "merged": 1,
+            "groups": [{ "agent": "claude-code", "model": "Claude Opus 5.6", "prs": 2, "merged": 1,
                 "closed_unmerged": 0, "open": 1, "held_up": 1, "held_up_rate": 1.0, "settled": 0,
                 "held_up_rate_settled": null, "reverted": 0, "fixed_up": 0, "merged_not_green": 0,
                 "green_first_try_rate": 1.0, "median_hours_to_merge": 0.5,
                 "median_lines_changed": 40.0, "ci_minutes": 3.0, "ci_minutes_per_merged": 3.0 }],
             "prs": [{ "repo": "Example/Engine", "number": 1, "title": "Add\u{0007} a thing",
-                "url": "javascript:alert(1)", "agent": "claude-code", "model": "Claude Opus 5.5",
+                "url": "javascript:alert(1)", "agent": "claude-code", "model": "Claude Opus 5.6",
                 "state": "merged", "created_at": "2026-12-11T10:00:00Z",
                 "merged_at": "2026-12-11T10:30:00Z", "hours_to_merge": 0.5, "commits": 1,
                 "additions": 30, "deletions": 10, "changed_files": 2, "ci": "success",
