@@ -169,7 +169,7 @@ fn suites(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn project(
+pub(crate) fn project(
     conn: &Connection,
     slug: &str,
     name: &str,

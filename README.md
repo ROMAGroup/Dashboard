@@ -54,6 +54,7 @@ Open http://localhost:8080.
 - [docs/deploy.md](docs/deploy.md): the alternative, a Linux server
 - [docs/google-calendar.md](docs/google-calendar.md): Google Calendar setup
 - [docs/software-health.md](docs/software-health.md): CI reporting, policies, badges, API
+- [docs/sourcecontrol.md](docs/sourcecontrol.md): analysing SourceControl: the product, each instance, each server
 - [docs/architecture.md](docs/architecture.md): how it works and why
 - [SECURITY.md](SECURITY.md): what protects it
 - [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md): product and design rules

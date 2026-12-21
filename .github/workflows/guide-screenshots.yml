@@ -16,6 +16,7 @@ on:
       - "web/scripts/guide-shots.mjs"
       - "server/src/seed.rs"
       - "server/src/health/seed.rs"
+      - "server/src/sourcecontrol/seed.rs"
   workflow_dispatch:
 
 permissions:
