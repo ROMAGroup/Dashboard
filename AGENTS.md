@@ -10,6 +10,9 @@ elsewhere and never enter the repo.
 Org context: https://github.com/ROMAGroup/About/blob/main/AGENTS.md
 How to work: https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/AGENTS.md
 Cross-repo rules: https://github.com/ROMAGroup/About/blob/main/working-across-repos.md
+Every PR: run Rivet's change passport first ([rivet.md](https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/standards/rivet.md)), then
+review it with a fresh subagent, record the verdict and merge with the handbook's
+`tools/merge_pr.py` ([review-before-merge.md](https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/standards/review-before-merge.md)).
 
 This file is the single source of truth for agent instructions here.
 `CLAUDE.md` and `GEMINI.md` only import it.
@@ -151,18 +154,6 @@ Keeping the skill: update it only by re-copying markdown from upstream as
 anything that runs code. Never add its `scripts/`, hooks or `settings.json`.
 Don't add other design skills without asking the studio lead; taste-skill was tried and
 removed because it targets marketing sites, not app UI.
-
-## Merging pull requests
-Always **Squash and merge**: never a merge commit or a rebase merge, so `main`
-stays one commit per PR and nothing committed by mistake on a branch reaches
-its history. Before merging:
-1. Review the branch's full diff and what has landed on `main` since it
-   branched.
-2. Resolve conflicts or problems first (merge `main` into the branch, fix,
-   re-run the checks); CI must be green on the final head.
-3. Squash and merge, then delete the branch.
-The agent that opened the PR merges it itself once CI is green: no asking
-the studio lead, no human review (About's AGENTS.md).
 
 ## Before you open a PR
 - Both build-and-test blocks above pass; paste their last lines in the PR.
