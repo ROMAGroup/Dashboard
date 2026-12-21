@@ -43,6 +43,29 @@ People who manage projects add them with **Add project**, then copy the setup sn
 
 ![Project settings](../../public/guide/health-settings.png)
 
+## How SourceControl is doing
+
+SourceControl is the studio's own version control. Its project in **Software health** has a **SourceControl** tab that looks at it three ways: the product as a whole, every copy people and agents work in (an *instance*), and the servers that hold the shared repositories.
+
+![SourceControl overview](../../public/guide/sourcecontrol.png)
+
+At the top you'll see how the product is doing: whether its tests pass, how many copies and servers have reported, and how many run the newest version. Below that, each copy and server gets one word:
+
+| Word | What it means |
+|---|---|
+| **Healthy** | Nothing to fix. |
+| **Needs attention** | Worth a look soon, for example an old version, a merge left half done, or a disk filling up. |
+| **Problem** | Fix it now: damaged history, a secret in a public file, or a nearly full disk. |
+| **Not heard from** | It hasn't reported for a while, so we can't be sure. |
+
+**Most common problems** shows what goes wrong most often across everyone, and the version and operating system tables show what people run.
+
+Click a copy or a server to see why it got its word, its repositories, its free disk space and its recent history.
+
+![One SourceControl copy](../../public/guide/sourcecontrol-node.png)
+
+Copies and servers report on their own once someone sets them up; the steps are in `docs/sourcecontrol.md`. Reports hold only counts and check results, never file names, paths or the work itself.
+
 ## How the AI agents are doing
 
 **Agents** in the left menu shows how pull requests made by AI agents held up. A pull request *held up* if it went in with passing checks and nobody had to undo it or fix it with a later one. The top table compares each agent and model: how many of their changes went in, how many held up, how many were undone ("Reverted") or needed a fix ("Fixed later"), how often the checks passed the first time, and how much check time each change cost.

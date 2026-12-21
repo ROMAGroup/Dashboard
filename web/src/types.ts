@@ -575,3 +575,113 @@ export interface AgentScoresResponse {
   source: string | null;
   scoreboard: AgentScoreboard | null;
 }
+
+// ---------- SourceControl analysis (docs/sourcecontrol.md) ----------
+
+export type ScLevel = "ok" | "stale" | "warning" | "problem";
+export type ScCheck = "ok" | "failed" | "not_run";
+
+export interface ScFinding {
+  level: ScLevel;
+  code: string;
+  text: string;
+}
+
+export interface ScRepo {
+  name: string;
+  branches: number;
+  commits: number;
+  objects: number;
+  store_bytes: number;
+  last_commit_at?: string;
+  fsck: ScCheck;
+  journal: ScCheck;
+  leaks?: number;
+  changed_files?: number;
+  merging?: boolean;
+  has_remote?: boolean;
+  ahead?: number;
+  behind?: number;
+  locks?: number;
+}
+
+export interface ScService {
+  uptime_seconds?: number;
+  clients?: number;
+  window_seconds?: number;
+  requests?: number;
+  errors?: number;
+  p95_ms?: number;
+  tls_expires_at?: string;
+  last_backup_at?: string;
+}
+
+export interface ScNode {
+  kind: "instance" | "server";
+  id: string;
+  name: string;
+  /** Null for signed-out readers of a public project. */
+  person: string | null;
+  sc_version: string;
+  os: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  generated_at: string;
+  level: ScLevel;
+  findings: ScFinding[];
+  repos: ScRepo[];
+  disk: { total_bytes: number; free_bytes: number } | null;
+  service: ScService | null;
+  not_measured: string[];
+}
+
+export interface ScCounts {
+  total: number;
+  active: number;
+  ok: number;
+  stale: number;
+  warning: number;
+  problem: number;
+}
+
+export interface ScSplit {
+  name: string;
+  instances: number;
+  servers: number;
+}
+
+export interface ScProduct {
+  latest_version: string | null;
+  instances: ScCounts;
+  servers: ScCounts;
+  versions: ScSplit[];
+  os: ScSplit[];
+  issues: { code: string; nodes: number }[];
+  on_latest_pct: number | null;
+}
+
+export interface ScSummary {
+  project: { slug: string; name: string; repo: string };
+  generated_at: string;
+  ci: Evaluation;
+  product: ScProduct;
+  instances: ScNode[];
+  servers: ScNode[];
+  rules: Record<string, number>;
+}
+
+export interface ScHistoryPoint {
+  received_at: string;
+  sc_version: string;
+  commits: number;
+  store_bytes: number;
+  changed_files: number;
+  ahead: number | null;
+  behind: number | null;
+  disk_free_bytes: number | null;
+}
+
+export interface ScNodeDetail extends ScNode {
+  latest_version: string | null;
+  history: ScHistoryPoint[];
+}

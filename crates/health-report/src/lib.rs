@@ -9,6 +9,8 @@
 //! The uploader sanitizes before sending and the server sanitizes again on
 //! receipt; the server's copy is the one that counts.
 
+pub mod sc;
+
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -458,7 +460,7 @@ pub fn is_branch(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-_./+@".contains(c))
 }
 
-fn looks_like_rfc3339(s: &str) -> bool {
+pub(crate) fn looks_like_rfc3339(s: &str) -> bool {
     let b = s.as_bytes();
     s.len() >= 20
         && s.len() <= 40

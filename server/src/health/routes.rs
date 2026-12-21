@@ -80,7 +80,7 @@ const HOUR: StdDuration = StdDuration::from_secs(3600);
 /// Reports are small summaries; anything bigger is a mistake or an attack.
 pub const MAX_REPORT_BYTES: usize = 512 * 1024;
 
-fn bearer(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<String> {
     let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = v.split_once(' ')?;
     scheme
@@ -136,7 +136,7 @@ impl FromRequestParts<AppState> for Viewer {
 }
 
 impl Viewer {
-    fn can_see(&self, p: &Project) -> bool {
+    pub(crate) fn can_see(&self, p: &Project) -> bool {
         match self {
             Viewer::Anonymous => p.is_public(),
             Viewer::User(u) => u.can_view(p.visibility, p.team_id),
@@ -147,7 +147,7 @@ impl Viewer {
 
 /// The project, if this viewer may see it. Private projects that exist and
 /// ones that don't look the same from outside.
-fn visible(conn: &Connection, viewer: &Viewer, slug: &str) -> AppResult<Project> {
+pub(crate) fn visible(conn: &Connection, viewer: &Viewer, slug: &str) -> AppResult<Project> {
     store::project_by_slug(conn, slug)?
         .filter(|p| viewer.can_see(p))
         .ok_or(AppError::NotFound)
@@ -155,7 +155,7 @@ fn visible(conn: &Connection, viewer: &Viewer, slug: &str) -> AppResult<Project>
 
 /// JSON with caching and CORS that fit the project's visibility: public data
 /// may be read from any origin; private data is never cached or shared.
-fn reply(p: &Project, v: Value) -> Response {
+pub(crate) fn reply(p: &Project, v: Value) -> Response {
     let mut res = Json(v).into_response();
     let h = res.headers_mut();
     if p.is_public() {
@@ -210,7 +210,7 @@ fn healthy(e: &Evaluation) -> Option<bool> {
     }
 }
 
-fn status_json(e: &Evaluation) -> Value {
+pub(crate) fn status_json(e: &Evaluation) -> Value {
     let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
     v["healthy"] = json!(healthy(e));
     v
