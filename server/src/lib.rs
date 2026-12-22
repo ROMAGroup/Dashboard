@@ -42,6 +42,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub oidc: Arc<health::oidc::OidcVerifier>,
     pub ingest_limiter: Arc<health::routes::RateLimiter>,
+    pub google: Arc<google::Turns>,
 }
 
 impl AppState {
@@ -78,6 +79,7 @@ impl AppState {
             limiter: Arc::new(LoginLimiter::default()),
             setup_code: Arc::new(Mutex::new(setup_code)),
             http,
+            google: Arc::default(),
         })
     }
 

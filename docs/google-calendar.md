@@ -6,8 +6,8 @@ ICS feed (Settings > Calendar) that any calendar app can subscribe to.
 ## What sync does
 - **Push:** studio-wide meetings, events and milestones are created and kept
   up to date in one Google calendar. Each event is tagged with the Dashboard
-  entry id so it is never duplicated. Team-only, archived and cancelled entries
-  are removed from Google.
+  entry id. Team-only, archived, cancelled and permanently deleted entries are
+  removed from Google.
 - **Pull:** events created directly in that Google calendar appear in the
   Dashboard as read-only entries (marked with a sync icon). Edit them in Google.
 - Runs every `GOOGLE_SYNC_MINUTES` (default 15) and on "Sync now". Uses
@@ -59,4 +59,8 @@ Dashboard (unsafe)** and approve. Only the admin who connects sees this.
 - The refresh token is stored encrypted with `DASHBOARD_SECRET_KEY`. If the key
   changes or is lost, disconnect and connect again.
 - Changing the calendar ID resets the sync state; the next run is a full sync.
+- After a disconnect, connecting the same calendar again carries on where it
+  was, and nothing is created twice. A shared calendar's ID is kept, also when
+  another account connects. Another account's own `primary` calendar starts
+  from nothing.
 - Errors from Google show in Settings > Calendar and in the server log.
