@@ -858,18 +858,24 @@ fn apply(tx: &Transaction, m: &Row) -> AppResult<Result<(), String>> {
             let Some(term) = m.term_id else {
                 return Ok(Err("it names no term".into()));
             };
-            let row: Option<(String, String)> = tx
+            let row: Option<(String, String, Option<i64>)> = tx
                 .query_row(
-                    "SELECT p.name, u.name FROM position_terms t
+                    "SELECT p.name, u.name, p.body_id FROM position_terms t
                      JOIN positions p ON p.key = t.position_key JOIN users u ON u.id = t.user_id
                      WHERE t.id = ?1 AND t.ended_at IS NULL AND (t.ends_at IS NULL OR t.ends_at > ?2)",
                     params![term, n],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((pname, who)) = row else {
+            let Some((pname, who, seat_body)) = row else {
                 return Ok(Err("the term had already ended".into()));
             };
+            // A held seat can move while the removal is still a draft.
+            // Ending the term then would take someone off a body that
+            // didn't vote on it.
+            if seat_body != Some(m.body_id) {
+                return Ok(Err("the seat moved to another body".into()));
+            }
             let reason: String = format!("Removed by motion: {}", public_title(m))
                 .chars()
                 .take(200)
