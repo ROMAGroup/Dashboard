@@ -141,7 +141,9 @@ async function signIn(p) {
   await p.fill("input[type=email]", process.env.GUIDE_EMAIL);
   await p.fill("input[type=password]", process.env.GUIDE_PASSWORD);
   await p.click("button[type=submit]");
-  await p.waitForURL((u) => !u.pathname.startsWith("/sign"), { timeout: 10000 }).catch(() => {});
+  // Signed in only once the form is gone: moving on sooner cancels the
+  // request, and every picture would show the sign-in page.
+  await p.locator("input[type=password]").waitFor({ state: "detached", timeout: 15000 });
   await wait(p);
 }
 

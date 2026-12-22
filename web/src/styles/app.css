@@ -1720,7 +1720,8 @@ a.meta-tag:hover {
   letter-spacing: 0.05em;
   padding: 10px 14px;
   border-bottom: 1px solid var(--line);
-  white-space: nowrap;
+  /* A long heading wraps before the table grows past its box. */
+  vertical-align: bottom;
 }
 
 .table th.num {
@@ -1801,10 +1802,20 @@ a.meta-tag:hover {
   gap: 10px;
 }
 
-.person-cell > span {
+.person-cell > span:last-child {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+
+.people-table th,
+.people-table td {
+  padding-inline: 10px;
+}
+
+/* The two buttons stack when there is no room side by side. */
+.people-table .actions-cell {
+  white-space: normal;
 }
 
 .people-table select {
@@ -3298,13 +3309,12 @@ a.sha:hover {
 
 .project-reason,
 .commit-title {
-  display: inline-block;
   max-width: 34ch;
-  vertical-align: bottom;
 }
 
-.project-reason {
-  display: block;
+.commit-title.truncate {
+  display: inline-block;
+  vertical-align: bottom;
 }
 
 /* Thirty small cells, one per day. Colour is backed by the aria-label and each cell's title. */
@@ -4187,11 +4197,7 @@ details[open] > summary.suite-head::after {
     min-width: 11rem;
   }
 }
-/* Nine columns: long headings wrap so the last one isn't cut off. */
-.agents-table th {
-  white-space: normal;
-  vertical-align: bottom;
-}
+/* Nine columns: tighter, so the last one isn't cut off. */
 .agents-table th,
 .agents-table td {
   padding-inline: 10px;

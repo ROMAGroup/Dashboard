@@ -111,12 +111,12 @@ function ProjectRow({ p }: { p: ProjectListItem }) {
       </td>
       <td>
         <HealthBadge status={s.status} under={s.conclusive_status} />
-        {s.reasons[0] && s.status !== "passing" && <div className="cell-sub truncate project-reason">{s.reasons[0].message}</div>}
+        {s.reasons[0] && s.status !== "passing" && <div className="cell-sub truncate-2 project-reason">{s.reasons[0].message}</div>}
       </td>
       <td className="hide-sm">
         {s.commit ? (
           <>
-            <span className="sha">{sha7(s.commit.sha)}</span> <span className="truncate commit-title">{s.commit.title}</span>
+            <span className="sha">{sha7(s.commit.sha)}</span> <span className="truncate-2 commit-title">{s.commit.title}</span>
             <div className="cell-sub">{s.updated_at ? `reported ${timeAgo(s.updated_at)}` : ""}</div>
           </>
         ) : (
