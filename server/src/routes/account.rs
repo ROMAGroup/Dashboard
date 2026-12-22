@@ -392,6 +392,13 @@ pub async fn accept_invite(
     headers: HeaderMap,
     Json(input): Json<AcceptInput>,
 ) -> AppResult<Response> {
+    // Hashing a password is slow on purpose, so a stranger without a working
+    // link doesn't get that far.
+    let token = input.token.clone();
+    state
+        .db
+        .call(move |conn| usable_invite(conn, &token).map(|_| ()))
+        .await?;
     crypto::validate_password(&input.password)?;
     let hash = crypto::hash_password(&input.password)?;
     let ua = user_agent(&headers);
