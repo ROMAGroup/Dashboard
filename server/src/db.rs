@@ -145,9 +145,10 @@ mod tests {
     #[test]
     fn rebuilding_motions_keeps_every_row_and_link() {
         let conn = version_9();
-        // The demo repeals nothing, so add that link too.
+        // The demo repeals nothing and removes nobody, so add those links too.
         conn.execute_batch(
-            "UPDATE regulations SET status = 'repealed', repealed_by = 5 WHERE id = 2",
+            "UPDATE regulations SET status = 'repealed', repealed_by = 5 WHERE id = 2;
+             UPDATE motions SET term_id = (SELECT MIN(id) FROM position_terms) WHERE id = 1",
         )
         .unwrap();
         let motions = "SELECT id, body_id, title, text, kind, position_key, user_id, term_id, proposer_id,

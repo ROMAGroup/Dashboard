@@ -3336,7 +3336,8 @@ async fn nobody_gains_or_ends_rule_over_a_voted_body_without_a_motion() {
 
 #[tokio::test]
 async fn where_a_vote_would_put_a_body_stays_put_until_the_vote_ends() {
-    let app = app();
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
     let mut a = admin(&app).await;
     let admin_id = me(&mut a).await["id"].as_i64().unwrap();
     let mut sol = invite(&mut a, "member", "Sol", "sol@studio.example").await;
@@ -3380,10 +3381,36 @@ async fn where_a_vote_would_put_a_body_stays_put_until_the_vote_ends() {
     assert_eq!(put_under(&mut a, shadow, "Shadow", None).await, OK);
     assert_eq!(put_under(&mut a, design, "Art", Some(hall)).await, OK);
 
+    // A vote of its own still moves the destination, as it could afterwards.
+    let own = id_of(
+        &a.post("/api/motions", move_motion(hall, hall, Some(shadow)))
+            .await,
+    );
+    assert_eq!(vote(&mut a, own, "yes").await, OK);
+    assert_eq!(body_row(&mut a, hall).await["parent_id"], shadow);
+    assert_eq!(put_under(&mut a, design, "Art", None).await, NO);
+
     // Once the vote ends without moving anything, they're free again.
     assert_eq!(vote(&mut sol, draft, "no").await, OK);
-    assert_eq!(put_under(&mut a, hall, "Hall", Some(shadow)).await, OK);
-    assert_eq!(put_under(&mut a, hall, "Hall", None).await, OK);
+    assert_eq!(put_under(&mut a, design, "Art", None).await, OK);
+    // The same when nobody votes and its days run out.
+    id_of(
+        &sol.post("/api/motions", move_motion(board, crew, Some(design)))
+            .await,
+    );
+    assert_eq!(put_under(&mut a, design, "Art", Some(hall)).await, NO);
+    state
+        .db
+        .call(|c| {
+            c.execute(
+                "UPDATE motions SET closes_at = '2000-01-01T00:00:00Z' WHERE status = 'open'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(put_under(&mut a, design, "Art", Some(hall)).await, OK);
 }
 
 #[tokio::test]

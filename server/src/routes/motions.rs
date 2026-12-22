@@ -286,9 +286,9 @@ fn voted_at_or_below(conn: &Connection, id: i64) -> AppResult<Option<i64>> {
 /// A higher body can change a lower one's regulations, so nobody may put a
 /// body that has voted under another, or take it out, without a motion.
 /// Moving a body carries everything below it along, so the bodies below
-/// count too. While a vote to put a body somewhere is open, that place stays
-/// put as well: whatever went above it would end up above the body being
-/// moved, which its voters were never asked about.
+/// count too. While a vote to put a body somewhere is open, that place can't
+/// be moved directly either: whatever went above it would end up above the
+/// body being moved by one person's act. A vote can still move it.
 fn ensure_direct_move(conn: &Connection, id: i64) -> AppResult<()> {
     let Some(voted) = voted_at_or_below(conn, id)? else {
         let open_to: Vec<i64> = conn
@@ -495,6 +495,8 @@ pub async fn update_body(
     state
         .db
         .call(move |conn| {
+            // A vote whose days have run out no longer holds anything still.
+            settle(conn)?;
             let parent: Option<i64> = conn
                 .query_row("SELECT parent_id FROM bodies WHERE id = ?1", [id], |r| {
                     r.get(0)
