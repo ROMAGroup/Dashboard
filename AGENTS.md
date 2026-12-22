@@ -7,15 +7,11 @@ gets a filtered view of what is relevant to it. The repo is public. It holds the
 app and its server code only: the live server, its data, config and secrets run
 elsewhere and never enter the repo.
 
-Org context: https://github.com/ROMAGroup/About/blob/main/AGENTS.md
-How to work: https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/AGENTS.md
-Cross-repo rules: https://github.com/ROMAGroup/About/blob/main/working-across-repos.md
-Every PR: run Rivet's change passport first ([rivet.md](https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/standards/rivet.md)), then
-review it with a fresh subagent, record the verdict and merge with the handbook's
-`tools/merge_pr.py` ([review-before-merge.md](https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/standards/review-before-merge.md)).
-
-This file is the single source of truth for agent instructions here.
-`CLAUDE.md` and `GEMINI.md` only import it.
+How ROMA works: read
+https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/AGENTS.md first. It is
+enough to start, and says when to open more. This file adds to it.
+Only this file holds agent instructions here; `CLAUDE.md` and `GEMINI.md`
+import it.
 
 ## Build and test
 ```sh
@@ -55,22 +51,14 @@ For frontend work, run `npm run dev` in `web/` too (Vite on :5173 proxies the
 API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 
 ## Layout
-| Path | What goes there |
-|------|-----------------|
-| `server/src/` | axum: auth, roles, positions, bodies, motions, regulations, entries, teams, history, ICS, Google, SourceControl. |
-| `server/migrations/` | SQL migrations, applied in order on start. Never edit a shipped one; add a new file. |
-| `server/src/agents.rs` | Agent scoreboard: OIDC upload from AgentEvals, validation, `/api/agents`. See `docs/agent-scoreboard.md`. |
-| `server/src/health/` | Software health: policy, pure engine, badges, OIDC, store, `/v1` routes. See `docs/software-health.md`. |
-| `crates/` | `health-report` (report format, validation, sanitizing) and `dashboard-report` (CI uploader CLI). |
-| `report-action/` | The GitHub Action that builds and runs `dashboard-report`. |
-| `server/tests/` | API integration tests, including a fake Google server. |
-| `web/src/` | React + TypeScript app. `pages/` per screen, `components/` shared, `styles/` tokens then base then app. |
-| `web/src/guide/`, `web/public/guide/` | The usage guide shown under Help, and its pictures. See "Usage guide" below. |
-| `scripts/guide-shots.sh` | Retakes the guide's pictures from demo data. On a PR, CI runs it in Chromium, Firefox and WebKit. |
-| `scripts/no-python.sh` | CI's Python ban; `no-python-test.sh` tests it. |
-| `PRODUCT.md`, `DESIGN.md` | Who the app is for and how it looks. Read before any UI change. |
-| `docs/` | Architecture, deploys, Google setup, software health, SourceControl. |
-| `.claude/skills/impeccable/` | Vendored UI skill. See "UI work" below. |
+| Path | What to know |
+|------|--------------|
+| `server/` | axum and SQLite. `server/migrations/`: applied in order on start; never edit a shipped one, add a new file. |
+| `web/` | React and TypeScript: `pages/`, `components/`, `styles/` (tokens, then base, then app). |
+| `web/src/guide/`, `web/public/guide/` | The in-app guide and its pictures ("Usage guide" below). |
+| `crates/`, `report-action/` | The health report format, its CI uploader, and the Action that runs it. |
+| `docs/` | [Architecture](docs/architecture.md), [software health](docs/software-health.md), [agent scoreboard](docs/agent-scoreboard.md), [SourceControl](docs/sourcecontrol.md), Google and deploys: the design of the part you change. |
+| `PRODUCT.md`, `DESIGN.md` | Who the app is for and how it looks. Read before a UI change. |
 
 ## Repo-specific rules
 - **No real data, ever.** No real names, emails, calendar contents, hostnames or
@@ -101,63 +89,35 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
   packaging files or scripts, and no Python in workflows or tooling. CI's
   `no-python` job (`scripts/no-python.sh`) fails on the files; nothing
   checks workflow steps yet, so don't add them.
-- **Stack choice:** Rust server per the Handbook; TypeScript + React for the UI,
-  because the browser is the platform and its UI tooling is far ahead of Rust's.
-  Recorded in the PR that created this repo; belongs in About/decisions.md.
 
-## Usage guide: keep it current, every time
-The guide people read in the app (**Help**) is Markdown in `web/src/guide/`
-(`<n>-<slug>.md`, read in order) with pictures in `web/public/guide/`. It is
-part of the product, not optional docs.
+## Usage guide
+The guide people read under **Help** is Markdown in `web/src/guide/`, read in
+order. Any change to what people see or do updates it in the same PR: edit the
+chapter that covers it and retake its pictures with `scripts/guide-shots.sh
+[<shot-name>]` (new ones go in `SHOTS` in `web/scripts/guide-shots.mjs`).
+Write for someone on their first day: plain words, no code terms ("the panel on
+the right", not "drawer"), basics first, a picture where it shows more.
+CI checks the pictures and fails a PR that changes pages or components without
+the guide; the label `guide not needed` is for when nothing visible changed.
+After a merge a workflow retakes every picture and pushes
+`bot/guide-screenshots`. Actions may not open pull requests here, so open that
+one yourself, then review and merge it like any other.
 
-- **Any change to what people see or do updates the guide in the same PR.**
-  New page, button, setting, wording or workflow: edit the chapter that covers
-  it (or add one), then retake pictures with `scripts/guide-shots.sh`
-  (`scripts/guide-shots.sh <shot-name>` for one). New pictures go in the
-  `SHOTS` list in `web/scripts/guide-shots.mjs`.
-- **Write for someone on their first day.** Plain words, short sentences, no
-  code terms (say "the panel on the right", not "drawer"; "who can see it",
-  not "visibility"). Basics first, admin and technical things last. Show a
-  picture for anything that's easier seen than described.
-- **Enforced:** `npm test` checks every picture exists, is taken by the
-  script and is used; CI's `guide` job fails a PR that changes
-  `web/src/pages`, `web/src/components` or `App.tsx` without touching the
-  guide (label `guide not needed` only when nothing visible changed). After a
-  merge to main, the "Guide screenshots" workflow retakes every picture and
-  opens a PR with them.
+## UI work
+`PRODUCT.md` and `DESIGN.md` win over any skill. The vendored
+`.claude/skills/impeccable/` is used as instructions, in its Operate mode:
+start from its `SKILL.md` and `reference/operate.md`, and use
+`reference/craft-floor.md` while editing UI code. Its launcher isn't vendored,
+so skip the commands that need it (listed in its `VENDORED.md`).
 
-## UI work: use the impeccable skill
-`impeccable` is vendored, markdown only, in `.claude/skills/impeccable/`
-(what was removed and why: its `VENDORED.md`). Use it for every UI change, in
-this order:
+Look at the result before calling it done: run the server on `seed-demo` data
+and take Playwright screenshots at 1440x900 and phone size, light and dark,
+with no CSP errors in the console.
 
-1. **Read `PRODUCT.md` and `DESIGN.md` first.** They are this project's own
-   rules and win over anything the skill says. If it suggests something that
-   contradicts them (a new font, a new accent colour, a decorative flourish),
-   don't do it; if you think the project rule is wrong, say so in the PR.
-2. **Work in its Operate mode.** Every screen here is a tool people use daily:
-   scanability, consistency and familiar patterns beat expression.
-3. **Its launcher is not vendored**, so take the "Launcher unavailable" path in
-   its `SKILL.md`: read PRODUCT.md and DESIGN.md directly, then the reference
-   file for the task (`reference/operate.md`, `layout.md`, `typeset.md`,
-   `polish.md`, `audit.md`, `harden.md` are the usual ones). Commands that need
-   the launcher (`live`, `generate`, `hooks`, `doctor`, `foundations`, `pin`,
-   `shot`) are unavailable. Don't try them.
-4. **Read `reference/craft-floor.md` immediately before editing UI code.**
-5. **Check it in a real browser before you call UI work done.** Build, run the
-   server with `seed-demo` data, and take Playwright screenshots at 1440x900
-   and an iPhone-sized viewport, light and dark. Look at them. Check the
-   browser console is free of CSP errors.
+Update the skill only by copying its Markdown as its `VENDORED.md` says, and
+read the diff for anything that runs code. Never add its `scripts/`, hooks or
+`settings.json`. Another design skill needs the studio lead's yes.
 
-Keeping the skill: update it only by re-copying markdown from upstream as
-`VENDORED.md` describes, and re-read the diff for new hooks, scripts or
-anything that runs code. Never add its `scripts/`, hooks or `settings.json`.
-Don't add other design skills without asking the studio lead; taste-skill was tried and
-removed because it targets marketing sites, not app UI.
-
-## Before you open a PR
-- Both build-and-test blocks above pass; paste their last lines in the PR.
-- The usage guide covers your change (see "Usage guide").
-- `docs/` and this file are updated if you changed how things work.
-- Changes to auth, roles, visibility, CSRF, cookies or the CSP are called out
-  in the PR description under "Security".
+## In the PR
+Call out changes to auth, roles, visibility, CSRF, cookies or the CSP under
+"Security".
