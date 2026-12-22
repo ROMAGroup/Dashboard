@@ -99,8 +99,9 @@ Write for someone on their first day: plain words, no code terms ("the panel on
 the right", not "drawer"), basics first, a picture where it shows more.
 CI checks the pictures and fails a PR that changes pages or components without
 the guide; the label `guide not needed` is for when nothing visible changed.
-After a merge a workflow retakes every picture and opens a PR from
-`bot/guide-screenshots`: review and merge it like any other.
+After a merge a workflow retakes every picture and pushes
+`bot/guide-screenshots`. Actions may not open pull requests here, so open that
+one yourself, then review and merge it like any other.
 
 ## UI work
 `PRODUCT.md` and `DESIGN.md` win over any skill. The vendored
