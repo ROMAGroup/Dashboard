@@ -3623,3 +3623,87 @@ async fn a_moved_body_brings_the_depth_below_it() {
         StatusCode::OK
     );
 }
+
+/// Every place that takes a link takes only web and mail ones: the app puts
+/// them in the page for everyone who can see the entry.
+#[tokio::test]
+async fn a_link_that_could_run_script_is_refused_in_every_field() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let field = json!({ "key": "site", "label": "Site", "type": "url" });
+    let r = a
+        .post(
+            "/api/info-types",
+            json!({ "name": "Vendor", "fields": [field] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let card = |link: &str, kind: &str| match kind {
+        "info" => {
+            json!({ "kind": kind, "title": "x", "info_type_id": 1, "data": { "values": { "site": link } } })
+        }
+        "monitor" => json!({ "kind": kind, "title": "x", "data": { "source_url": link } }),
+        _ => {
+            json!({ "kind": kind, "title": "x", "date_start": "2026-03-14T18:00:00Z", "data": { "link": link } })
+        }
+    };
+    for kind in ["meeting", "event", "monitor", "info"] {
+        for bad in [
+            "javascript:alert(1)",
+            " JaVaScRiPt:alert(1)",
+            "data:text/html,hi",
+            "vbscript:x",
+            "//x",
+        ] {
+            let r = a.post("/api/entries", card(bad, kind)).await;
+            assert_eq!(
+                r.status,
+                StatusCode::BAD_REQUEST,
+                "{kind} {bad}: {}",
+                r.text
+            );
+        }
+        let r = a
+            .post("/api/entries", card("https://studio.example/a", kind))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{kind}: {}", r.text);
+    }
+}
+
+/// One person can't fill the studio's database or everyone's screen.
+#[tokio::test]
+async fn what_people_type_has_a_limit() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let note = |title: usize, body: usize| json!({ "kind": "note", "title": "x".repeat(title), "body": "x".repeat(body) });
+    assert_eq!(
+        a.post("/api/entries", note(200, 100_000)).await.status,
+        StatusCode::OK
+    );
+    for (title, body) in [(201, 1), (1, 100_001)] {
+        let r = a.post("/api/entries", note(title, body)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{title} {body}");
+    }
+    let comment = |n: usize| json!({ "body": "x".repeat(n) });
+    let path = "/api/entries/1/comments";
+    assert_eq!(a.post(path, comment(10_000)).await.status, StatusCode::OK);
+    assert_eq!(
+        a.post(path, comment(10_001)).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Every field within its limit, and together too much.
+    let items: Vec<Value> = (0..100)
+        .map(|_| json!({ "text": "\u{1F600}".repeat(300) }))
+        .collect();
+    let r = a
+        .post(
+            "/api/entries",
+            json!({ "kind": "goal", "title": "x", "data": { "key_results": items } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    // And nothing over a megabyte is read at all.
+    let r = a.post("/api/entries", note(1, 1024 * 1024)).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.text);
+}

@@ -834,3 +834,311 @@ async fn ingest_is_size_and_rate_limited() {
         StatusCode::TOO_MANY_REQUESTS
     );
 }
+
+/// What a GitHub token must say besides its signature: who made it and how it
+/// is signed. With owners configured, the repository must belong to one. The
+/// report must be of the very run the token was made in.
+#[tokio::test]
+async fn every_claim_of_a_github_token_is_checked() {
+    let gh = fake_github().await;
+    let mut cfg = Config::for_tests();
+    cfg.health.oidc_jwks_url = gh.jwks_url.clone();
+    cfg.health.github_owners = vec!["ROMAGroup".into()];
+    let app = router(AppState::new(cfg).unwrap());
+    let cookie = admin(&app).await;
+    setup_project(&app, &cookie, "engine", "public").await;
+    let rep = gh_report(&sha('a'), "900", 0);
+    let good = claims("j", &sha('a'), "900");
+    for (field, v, want) in [
+        ("iss", json!("https://tokens.example"), 401),
+        ("repository_owner", json!("someone"), 403),
+        ("run_id", json!("901"), 403),
+        ("run_attempt", json!("2"), 403),
+        ("ref", json!("refs/heads/other"), 403),
+    ] {
+        let mut c = good.clone();
+        c[field] = v;
+        let r = ingest(&app, &sign(&gh, &c), &rep).await;
+        assert_eq!(r.status.as_u16(), want, "{field}: {}", r.text);
+    }
+    let mut elsewhere = rep.clone();
+    elsewhere["run"]["provider"] = json!("jenkins");
+    let r = ingest(&app, &sign(&gh, &good), &elsewhere).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+
+    // Signed with a secret of the sender's own, or with a key GitHub never had.
+    let mut h = Header::new(Algorithm::HS256);
+    h.kid = Some("test-key".into());
+    let own = encode(&h, &good, &EncodingKey::from_secret(&[7; 32]).unwrap()).unwrap();
+    let mut h = Header::new(Algorithm::RS256);
+    h.kid = Some("another-key".into());
+    let unknown = encode(&h, &good, &gh.key).unwrap();
+    for t in [own, unknown] {
+        let r = ingest(&app, &t, &rep).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+    }
+
+    // A good one: what GitHub says about the run wins over the report.
+    let mut boast = rep.clone();
+    boast["run"]["event"] = json!("release");
+    boast["run"]["runner"] = json!("self-hosted");
+    let r = ingest(&app, &sign(&gh, &good), &boast).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let path = format!("/v1/projects/engine/runs/{}", r.body["run_id"]);
+    let run = send(&app, "GET", &path, &[], None).await.body;
+    assert_eq!(
+        (&run["event"], &run["runner"]),
+        (&json!("push"), &json!("github-hosted"))
+    );
+}
+
+/// A token does one thing, for one project, until it is revoked or the
+/// project is archived.
+#[tokio::test]
+async fn a_project_token_does_only_what_it_was_made_for() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let cookie = admin(&app).await;
+    let ingest_token = setup_project(&app, &cookie, "engine", "studio").await;
+    let other = setup_project(&app, &cookie, "tools", "studio").await;
+    let make = async |scope: &str| {
+        let body = json!({ "name": "agent", "scope": scope });
+        let r = as_admin(&app, &cookie, "POST", "/api/projects/engine/tokens", body).await;
+        r.body["token"].as_str().unwrap().to_string()
+    };
+    let rep = report("engine", &sha('a'), "1", 0, "2026-11-01T10:00:00Z");
+    let r = ingest(&app, &ingest_token, &rep).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let run = r.body["run_id"].clone();
+
+    let read = make("read").await;
+    let next = report("engine", &sha('b'), "2", 0, "2026-11-01T11:00:00Z");
+    let r = ingest(&app, &read, &next).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "reading isn't sending");
+    let get = async |token: &str, path: &str| {
+        let auth = format!("Bearer {token}");
+        send(&app, "GET", path, &[("authorization", &auth)], None)
+            .await
+            .status
+    };
+    let status = "/v1/projects/engine/status";
+    assert_eq!(get(&read, status).await, StatusCode::OK);
+    assert_eq!(
+        get(&read, "/v1/projects/tools/status").await,
+        StatusCode::NOT_FOUND
+    );
+    // A run is found under its own project only.
+    let r = as_admin(
+        &app,
+        &cookie,
+        "GET",
+        &format!("/v1/projects/tools/runs/{run}"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Tokens are revoked through their own project, and then they're dead.
+    let settings = as_admin(
+        &app,
+        &cookie,
+        "GET",
+        "/api/projects/engine/settings",
+        json!({}),
+    )
+    .await;
+    assert!(!settings.text.contains(&read) && !settings.text.contains("rdt_"));
+    for t in settings.body["tokens"].as_array().unwrap() {
+        let path = |slug: &str| format!("/api/projects/{slug}/tokens/{}", t["id"]);
+        let r = as_admin(&app, &cookie, "DELETE", &path("tools"), json!({})).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+        if t["scope"] == "read" {
+            assert_eq!(get(&read, status).await, StatusCode::OK);
+            as_admin(&app, &cookie, "DELETE", &path("engine"), json!({})).await;
+        }
+    }
+    assert_eq!(get(&read, status).await, StatusCode::UNAUTHORIZED);
+
+    let archive =
+        json!({ "name": "Tools", "repo": REPO, "visibility": "studio", "archived": true });
+    let r = as_admin(&app, &cookie, "PUT", "/api/projects/tools", archive).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let rep = report("tools", &sha('a'), "1", 0, "2026-11-01T10:00:00Z");
+    assert_eq!(
+        ingest(&app, &other, &rep).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+/// Old badge links die when the key is changed or removed.
+#[tokio::test]
+async fn a_changed_or_removed_badge_key_ends_the_old_one() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let cookie = admin(&app).await;
+    setup_project(&app, &cookie, "engine", "studio").await;
+    let path = "/api/projects/engine/badge-key";
+    let badge = async |key: &str| {
+        let path = format!("/health/engine.svg?key={key}");
+        send(&app, "GET", &path, &[], None).await.status
+    };
+    let key = |r: Res| r.body["badge_key"].as_str().unwrap().to_string();
+    let first = key(as_admin(&app, &cookie, "POST", path, json!({})).await);
+    assert_eq!(badge(&first).await, StatusCode::OK);
+    let second = key(as_admin(&app, &cookie, "POST", path, json!({})).await);
+    assert_eq!(badge(&first).await, StatusCode::NOT_FOUND);
+    assert_eq!(badge(&second).await, StatusCode::OK);
+    as_admin(&app, &cookie, "DELETE", path, json!({})).await;
+    assert_eq!(badge(&second).await, StatusCode::NOT_FOUND);
+    assert_eq!(badge("").await, StatusCode::NOT_FOUND);
+}
+
+/// Pointing a project at another repository forgets the first one's id, and
+/// neither field takes anything but a repository and a branch.
+#[tokio::test]
+async fn a_projects_repository_and_branch_are_checked() {
+    let gh = fake_github().await;
+    let mut cfg = Config::for_tests();
+    cfg.health.oidc_jwks_url = gh.jwks_url.clone();
+    let app = router(AppState::new(cfg).unwrap());
+    let cookie = admin(&app).await;
+    setup_project(&app, &cookie, "engine", "public").await;
+    let set = async |repo: &str, branch: &str| {
+        let body = json!({ "name": "Engine", "visibility": "public", "repo": repo, "default_branch": branch });
+        as_admin(&app, &cookie, "PUT", "/api/projects/engine", body)
+            .await
+            .status
+    };
+    for (repo, branch) in [
+        ("ROMAGroup", "main"),
+        ("ROMAGroup/Engine/x", "main"),
+        ("https://evil.example/ROMAGroup", "main"),
+        ("ROMAGroup/En gine", "main"),
+        (REPO, "../main"),
+        (REPO, "a b"),
+    ] {
+        assert_eq!(
+            set(repo, branch).await,
+            StatusCode::BAD_REQUEST,
+            "{repo} {branch}"
+        );
+    }
+    let tok = sign(&gh, &claims("j1", &sha('a'), "900"));
+    let r = ingest(&app, &tok, &gh_report(&sha('a'), "900", 0)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    assert_eq!(set("ROMAGroup/Engine2", "main").await, StatusCode::OK);
+    let mut c = claims("j2", &sha('b'), "901");
+    c["repository"] = json!("ROMAGroup/Engine2");
+    c["repository_id"] = json!("5151");
+    let r = ingest(&app, &sign(&gh, &c), &gh_report(&sha('b'), "901", 0)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+}
+
+/// Reports are taken while they're news, so many from one address and so many
+/// for one project.
+#[tokio::test]
+async fn reports_are_limited_by_age_address_and_project() {
+    let set_up = async || {
+        let state = AppState::new(Config::for_tests()).unwrap();
+        let app = router(state.clone());
+        let cookie = admin(&app).await;
+        let token = setup_project(&app, &cookie, "engine", "public").await;
+        (state, app, token)
+    };
+    let mut rep = report("engine", &sha('a'), "1", 0, "2026-11-01T10:00:00Z");
+
+    let (state, app, token) = set_up().await;
+    let at = |hours: i64| json!((chrono::Utc::now() + chrono::Duration::hours(hours)).to_rfc3339());
+    for hours in [-25, 25] {
+        rep["generated_at"] = at(hours);
+        let r = ingest(&app, &token, &rep).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{hours}: {}", r.text);
+    }
+    rep["generated_at"] = at(0);
+    let r = ingest(&app, &token, &rep).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    // The rest of the hour's 1,200, as if many machines had sent them.
+    let hour = std::time::Duration::from_secs(3600);
+    while state.ingest_limiter.count("project:1", hour) < 1200 {
+        assert!(state.ingest_limiter.allow("project:1", 1200, hour));
+    }
+    let r = ingest(&app, &token, &rep).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "one project");
+
+    let (_, app, token) = set_up().await;
+    for _ in 0..600 {
+        let r = ingest(&app, &token, &json!({})).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    }
+    let r = ingest(&app, &token, &rep).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "one address");
+}
+
+/// A team's project is for that team, and for those who see every team's.
+#[tokio::test]
+async fn a_teams_project_is_missing_for_everyone_else() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let cookie = admin(&app).await;
+    let post = async |who: &str, path: &str, body: Value| {
+        let r = as_admin(&app, who, "POST", path, body).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.text);
+        r
+    };
+    post(
+        &cookie,
+        "/api/teams",
+        json!({ "name": "Art", "kind": "team" }),
+    )
+    .await;
+    let project = json!({ "slug": "umbral", "name": "Umbral", "visibility": "team", "team_id": 1 });
+    post(&cookie, "/api/projects", project).await;
+    let link = json!({ "role": "member", "email": "kit@studio.example" });
+    let link = post(&cookie, "/api/invites", link).await;
+    let token = link.body["url"]
+        .as_str()
+        .unwrap()
+        .split('#')
+        .nth(1)
+        .unwrap();
+    let join = json!({ "token": token, "name": "Kit", "password": PW });
+    let r = post("", "/api/invites/accept", join).await;
+    let kit = r.headers["set-cookie"].to_str().unwrap();
+    let kit = kit.split(';').next().unwrap();
+    let sees = async |who: &str| {
+        let list = as_admin(&app, who, "GET", "/api/projects", json!({}))
+            .await
+            .text;
+        let one = as_admin(&app, who, "GET", "/api/projects/umbral/status", json!({})).await;
+        (list.contains("umbral"), one.status == StatusCode::OK)
+    };
+    assert_eq!(sees(&cookie).await, (true, true));
+    assert_eq!(sees(kit).await, (false, false));
+    let join = json!({ "user_id": 2, "role": "member" });
+    as_admin(&app, &cookie, "PUT", "/api/teams/1/members", join).await;
+    assert_eq!(sees(kit).await, (true, true));
+}
+
+/// Tokens naming keys GitHub never had don't make us ask GitHub each time.
+#[tokio::test]
+async fn made_up_key_names_dont_make_us_fetch_keys_again() {
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    let keys = axum::routing::get(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { axum::Json(json!({ "keys": [] })) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = Config::for_tests();
+    cfg.health.oidc_jwks_url = format!("http://{}/jwks", listener.local_addr().unwrap());
+    let jwks = Router::new().route("/jwks", keys);
+    tokio::spawn(async move { axum::serve(listener, jwks).await.unwrap() });
+    let app = router(AppState::new(cfg).unwrap());
+    let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
+    let key = EncodingKey::from_rsa_der(key.to_pkcs1_der().unwrap().as_bytes());
+    for i in 0..5 {
+        let mut h = Header::new(Algorithm::RS256);
+        h.kid = Some(format!("made-up-{i}"));
+        let tok = encode(&h, &claims("j", &sha('a'), "1"), &key).unwrap();
+        let r = ingest(&app, &tok, &gh_report(&sha('a'), "1", 0)).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+    }
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

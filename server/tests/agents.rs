@@ -236,3 +236,71 @@ async fn upload_is_off_until_configured() {
     let r = upload(&app, &sign(&gh, &claims("x")), &board()).await;
     assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text);
 }
+
+/// The token must come from GitHub, for this Dashboard, and still be valid.
+/// With owners configured, the repository must belong to one of them.
+#[tokio::test]
+async fn a_token_made_elsewhere_for_elsewhere_or_too_old_is_refused() {
+    let gh = fake_github().await;
+    let mut cfg = Config::for_tests();
+    cfg.health.oidc_jwks_url = gh.jwks_url.clone();
+    cfg.health.agent_scores_repo = Some(REPO.into());
+    cfg.health.github_owners = vec!["ROMAGroup".into()];
+    let app = router(AppState::new(cfg).unwrap());
+    let old = chrono::Utc::now().timestamp() - 600;
+    for (field, v, want) in [
+        ("iss", json!("https://tokens.example"), 401),
+        ("aud", json!("https://elsewhere.example"), 401),
+        ("exp", json!(old), 401),
+        ("repository_owner", json!("someone"), 403),
+    ] {
+        let mut c = claims(field);
+        c[field] = v;
+        let r = upload(&app, &sign(&gh, &c), &board()).await;
+        assert_eq!(r.status.as_u16(), want, "{field}: {}", r.text);
+    }
+    let r = upload(&app, &sign(&gh, &claims("good")), &board()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+}
+
+/// Ten bad tokens, or thirty tries of any kind, and the address must wait,
+/// even with a good token.
+#[tokio::test]
+async fn repeated_tries_from_one_address_are_stopped() {
+    let (first, gh) = app(Some(REPO)).await;
+    for _ in 0..10 {
+        let r = upload(&first, "not a token", &board()).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+    }
+    let r = upload(&first, &sign(&gh, &claims("g1")), &board()).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.text);
+
+    let (second, gh) = app(Some(REPO)).await;
+    let mut bad = board();
+    bad["schema"] = json!("other");
+    let tok = sign(&gh, &claims("g2"));
+    for _ in 0..30 {
+        let r = upload(&second, &tok, &bad).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    }
+    let r = upload(&second, &tok, &board()).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.text);
+}
+
+/// The web app puts a PR's address in a link, so only GitHub's get through.
+#[tokio::test]
+async fn links_on_the_scoreboard_go_to_github_only() {
+    let (app, gh) = app(Some(REPO)).await;
+    let cookie = signed_in(&app).await;
+    for (i, url) in ["javascript:alert(1)", "https://github.com.evil.example/x"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut b = board();
+        b["prs"][0]["url"] = json!(url);
+        let r = upload(&app, &sign(&gh, &claims(&format!("u{i}"))), &b).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        let got = send(&app, "GET", "/api/agents", &[("cookie", &cookie)], None).await;
+        assert_eq!(got.body["scoreboard"]["prs"][0]["url"], "", "{url}");
+    }
+}
