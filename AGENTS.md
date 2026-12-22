@@ -97,15 +97,17 @@ chapter that covers it and retake its pictures with `scripts/guide-shots.sh
 [<shot-name>]` (new ones go in `SHOTS` in `web/scripts/guide-shots.mjs`).
 Write for someone on their first day: plain words, no code terms ("the panel on
 the right", not "drawer"), basics first, a picture where it shows more.
-CI checks the pictures and fails a PR that changes pages without the guide;
-the label `guide not needed` is for when nothing visible changed.
+CI checks the pictures and fails a PR that changes pages or components without
+the guide; the label `guide not needed` is for when nothing visible changed.
+After a merge a workflow retakes every picture and opens a PR from
+`bot/guide-screenshots`: review and merge it like any other.
 
 ## UI work
 `PRODUCT.md` and `DESIGN.md` win over any skill. The vendored
 `.claude/skills/impeccable/` is used as instructions, in its Operate mode:
 start from its `SKILL.md` and `reference/operate.md`, and use
 `reference/craft-floor.md` while editing UI code. Its launcher isn't vendored,
-so skip the commands that need it.
+so skip the commands that need it (listed in its `VENDORED.md`).
 
 Look at the result before calling it done: run the server on `seed-demo` data
 and take Playwright screenshots at 1440x900 and phone size, light and dark,
