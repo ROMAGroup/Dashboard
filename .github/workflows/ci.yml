@@ -58,7 +58,7 @@ jobs:
           touched() { if grep -qE "$1" <<<"$changed"; then echo true; else echo false; fi; }
           # The server builds health-report from crates/; both read workflows.
           echo "server=$(touched '^(server/|crates/health-report/|\.github/)')" >> "$GITHUB_OUTPUT"
-          echo "web=$(touched '^(web/|\.github/)')" >> "$GITHUB_OUTPUT"
+          echo "web=$(touched '^(web/|scripts/|\.github/)')" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   server:
@@ -136,6 +136,41 @@ jobs:
       - run: npm run build
       - run: npm audit --audit-level=high
 
+  guide-pictures:
+    # Opens every page the usage guide shows, on demo data, in Chromium,
+    # Firefox and WebKit (Safari's engine). Fails when the script breaks, a
+    # page logs an error or a table is cut off (scripts/guide-shots.sh). The
+    # pictures are kept as an artifact to look at; nothing is committed.
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.outputs.web != 'false' || needs.changes.outputs.server != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npx playwright install --with-deps chromium firefox webkit
+        working-directory: web
+      - run: scripts/guide-shots.sh
+        env:
+          GUIDE_BROWSERS: chromium firefox webkit
+          GUIDE_OUT: ${{ runner.temp }}/guide-pictures
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: guide-pictures
+          path: ${{ runner.temp }}/guide-pictures
+          retention-days: 7
+
   guide:
     # A change to what people see must update the usage guide in the same PR
     # (web/src/guide/, plus pictures via scripts/guide-shots.sh). If a change
@@ -166,7 +201,7 @@ jobs:
   budget:
     # Fails a run that breaks the time budgets and shows every job's time
     # in the run summary (handbook: speed.md).
-    needs: [repo-standard, no-python, changes, server, crates, web, guide]
+    needs: [repo-standard, no-python, changes, server, crates, web, guide-pictures, guide]
     if: ${{ !cancelled() }}
     permissions:
       actions: read

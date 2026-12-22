@@ -1723,6 +1723,10 @@ a.meta-tag:hover {
   white-space: nowrap;
 }
 
+.table th.num {
+  text-align: right;
+}
+
 .table td {
   padding: 10px 14px;
   vertical-align: middle;
@@ -4182,6 +4186,15 @@ details[open] > summary.suite-head::after {
   .agents-table td:first-child {
     min-width: 11rem;
   }
+}
+/* Nine columns: long headings wrap so the last one isn't cut off. */
+.agents-table th {
+  white-space: normal;
+  vertical-align: bottom;
+}
+.agents-table th,
+.agents-table td {
+  padding-inline: 10px;
 }
 .agents-table td.num .cell-sub {
   white-space: nowrap;

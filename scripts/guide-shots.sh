@@ -2,6 +2,8 @@
 # Rebuild the usage guide's screenshots (web/public/guide/) from fake demo
 # data. Builds the app, starts a throwaway demo server, takes the pictures,
 # stops the server. Usage: scripts/guide-shots.sh [shot-name ...]
+# GUIDE_BROWSERS="chromium firefox webkit" GUIDE_OUT=<dir> only checks: it
+# opens every page in each browser and puts the pictures in <dir>/<browser>/.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -21,5 +23,17 @@ server_pid=$!
 for _ in $(seq 50); do curl -sf "http://localhost:$port/" >/dev/null && break; sleep 0.2; done
 
 cd "$root/web"
-GUIDE_URL="http://localhost:$port" GUIDE_EMAIL=avery@studio.example GUIDE_PASSWORD="$password" \
+export GUIDE_URL="http://localhost:$port" GUIDE_EMAIL=avery@studio.example GUIDE_PASSWORD="$password"
+if [ -z "${GUIDE_BROWSERS:-}" ]; then
   node scripts/guide-shots.mjs "$@"
+  exit
+fi
+: "${GUIDE_OUT:?set GUIDE_OUT to a folder for the pictures when GUIDE_BROWSERS is set}"
+failed=
+for b in $GUIDE_BROWSERS; do
+  GUIDE_BROWSER="$b" GUIDE_OUT="$GUIDE_OUT/$b" node scripts/guide-shots.mjs "$@" || failed="$failed $b"
+done
+if [ -n "$failed" ]; then
+  echo "Failed in:$failed" >&2
+  exit 1
+fi

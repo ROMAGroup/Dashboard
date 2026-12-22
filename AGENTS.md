@@ -47,7 +47,7 @@ cargo run                # http://localhost:8080
 ```
 CI runs the same commands. On a PR it skips the server job when nothing under
 `server/`, `crates/health-report/` or `.github/` changed, and the web job when
-nothing under `web/` or `.github/` changed; `main` always runs everything. Slow
+nothing under `web/`, `scripts/` or `.github/` changed; `main` always runs everything. Slow
 jobs fail the run: handbook
 [speed.md](https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/standards/speed.md).
 
@@ -66,7 +66,7 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 | `server/tests/` | API integration tests, including a fake Google server. |
 | `web/src/` | React + TypeScript app. `pages/` per screen, `components/` shared, `styles/` tokens then base then app. |
 | `web/src/guide/`, `web/public/guide/` | The usage guide shown under Help, and its pictures. See "Usage guide" below. |
-| `scripts/guide-shots.sh` | Retakes the guide's pictures from demo data. |
+| `scripts/guide-shots.sh` | Retakes the guide's pictures from demo data. On a PR, CI runs it in Chromium, Firefox and WebKit. |
 | `scripts/no-python.sh` | CI's Python ban; `no-python-test.sh` tests it. |
 | `PRODUCT.md`, `DESIGN.md` | Who the app is for and how it looks. Read before any UI change. |
 | `docs/` | Architecture, deploys, Google setup, software health, SourceControl. |
