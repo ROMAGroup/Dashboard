@@ -42,9 +42,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub oidc: Arc<health::oidc::OidcVerifier>,
     pub ingest_limiter: Arc<health::routes::RateLimiter>,
-    /// Held while Google Calendar is synced, connected or disconnected: two
-    /// syncs at once would each create the same event.
-    pub google_lock: Arc<tokio::sync::Mutex<()>>,
+    pub google: Arc<google::Turns>,
 }
 
 impl AppState {
@@ -81,7 +79,7 @@ impl AppState {
             limiter: Arc::new(LoginLimiter::default()),
             setup_code: Arc::new(Mutex::new(setup_code)),
             http,
-            google_lock: Arc::default(),
+            google: Arc::default(),
         })
     }
 

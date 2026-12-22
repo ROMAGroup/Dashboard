@@ -9,6 +9,8 @@
 //! refresh token is stored encrypted with `DASHBOARD_SECRET_KEY`.
 //! Setup: docs/google-calendar.md.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::Redirect;
@@ -31,6 +33,33 @@ const STATE_MINUTES: i64 = 10;
 const INITIAL_PULL_DAYS: i64 = 30;
 const MAX_PAGES: usize = 20;
 const ENTRY_KEY: &str = "roma_entry_id";
+
+/// Syncing, connecting and disconnecting take turns: two syncs at once would
+/// each create the same event. A sync can last minutes, and requests are cut
+/// off after 30 seconds, so it stops early for whoever waits.
+#[derive(Default)]
+pub struct Turns {
+    lock: tokio::sync::Mutex<()>,
+    waiting: AtomicUsize,
+}
+
+impl Turns {
+    async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(&self.waiting); // also when the request is cut off
+        self.lock.lock().await
+    }
+
+    fn wanted(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst) > 0
+    }
+}
 
 fn google(state: &AppState) -> AppResult<&GoogleConfig> {
     state.config.google.as_ref().ok_or_else(|| {
@@ -103,7 +132,7 @@ pub async fn settings(
     if cal.is_empty() || cal.len() > 300 || cal.chars().any(char::is_whitespace) {
         return Err(AppError::bad("Enter a calendar ID, or \"primary\"."));
     }
-    let _one = state.google_lock.lock().await;
+    let _turn = state.google.turn().await;
     state
         .db
         .call(move |conn| {
@@ -267,7 +296,7 @@ async fn finish_connect(state: &AppState, q: CallbackQuery) -> AppResult<()> {
         .and_then(email_from_id_token)
         .unwrap_or_default();
     let encrypted = crypto::encrypt(&key, &refresh)?;
-    let _one = state.google_lock.lock().await;
+    let _turn = state.google.turn().await;
     state
         .db
         .call(move |conn| {
@@ -282,8 +311,10 @@ async fn finish_connect(state: &AppState, q: CallbackQuery) -> AppResult<()> {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
+            let same_account =
+                last.as_ref().is_some_and(|(a, _)| *a == email && !email.is_empty());
             let calendar = match last {
-                Some((account, cal)) if cal != "primary" || (account == email && !email.is_empty()) => cal,
+                Some((_, cal)) if cal != "primary" || same_account => cal,
                 _ => {
                     forget_events(&tx)?;
                     "primary".to_string()
@@ -293,10 +324,10 @@ async fn finish_connect(state: &AppState, q: CallbackQuery) -> AppResult<()> {
                 "INSERT INTO google_sync (id, account_email, refresh_token, calendar_id, connected_by, connected_at)
                  VALUES (1, ?1, ?2, ?5, ?3, ?4)
                  ON CONFLICT(id) DO UPDATE SET refresh_token = excluded.refresh_token,
-                    sync_token = CASE WHEN account_email = excluded.account_email THEN sync_token END,
+                    sync_token = CASE WHEN ?6 THEN sync_token END,
                     account_email = excluded.account_email,
                     connected_by = excluded.connected_by, connected_at = excluded.connected_at, last_error = NULL",
-                params![email, encrypted, user_id, now(), calendar],
+                params![email, encrypted, user_id, now(), calendar, same_account],
             )?;
             activity::log(&tx, Some(user_id), Act::admin("google.connected", "Google Calendar", format!("Connected {email}")))?;
             tx.commit()?;
@@ -311,7 +342,7 @@ pub async fn disconnect(
     user: CurrentUser,
 ) -> AppResult<Json<Value>> {
     user.require("integrations.manage")?;
-    let _one = state.google_lock.lock().await;
+    let _turn = state.google.turn().await;
     state
         .db
         .call(move |conn| {
@@ -404,6 +435,7 @@ struct PushRow {
     archived: bool,
     google_event_id: Option<String>,
     location: String,
+    created_at: String,
     updated_at: String,
 }
 
@@ -470,7 +502,7 @@ pub struct PushRowView<'a> {
 fn load_push_rows(conn: &Connection) -> AppResult<Vec<PushRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, kind, title, body, date_start, date_end, all_day, status, visibility, archived_at IS NOT NULL,
-                google_event_id, json_extract(data, '$.location'), updated_at
+                google_event_id, json_extract(data, '$.location'), updated_at, created_at
          FROM entries
          WHERE source = 'dashboard' AND kind IN ('meeting', 'event', 'milestone') AND date_start IS NOT NULL
            AND (google_event_id IS NOT NULL OR (visibility = 'studio' AND archived_at IS NULL AND status != 'cancelled'))
@@ -494,6 +526,7 @@ fn load_push_rows(conn: &Connection) -> AppResult<Vec<PushRow>> {
                 google_event_id: r.get(10)?,
                 location: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
                 updated_at: r.get(12)?,
+                created_at: r.get(13)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -508,10 +541,19 @@ pub struct Summary {
     pull_removed: usize,
 }
 
+/// Syncs once. It runs on when the request that asked for it is cut off: an
+/// event that Google has and the database doesn't know would be sent again.
 pub async fn run_sync(state: &AppState) -> AppResult<Value> {
+    let state = state.clone();
+    tokio::spawn(async move { sync(&state).await })
+        .await
+        .map_err(|e| AppError::internal(format!("google sync: {e}")))?
+}
+
+async fn sync(state: &AppState) -> AppResult<Value> {
     let g = google(state)?.clone();
     let key = key(state)?;
-    let _one = state.google_lock.lock().await;
+    let _turn = state.google.lock.lock().await;
     let conn_row = state
         .db
         .call(|conn| {
@@ -585,8 +627,25 @@ async fn delete_event(state: &AppState, events_url: &str, token: &str, gid: &str
         .await
         .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
     let status = res.status();
-    if status.is_success() || matches!(status.as_u16(), 404 | 410) {
+    if status.is_success() || status.as_u16() == 410 {
         return Ok(());
+    }
+    if status.as_u16() == 404 {
+        // The event is gone, or this account can't see the calendar at all.
+        let calendar = state
+            .http
+            .get(events_url)
+            .query(&[("maxResults", "1")])
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
+        if calendar.status().is_success() {
+            return Ok(());
+        }
+        return Err(AppError::Unavailable(
+            "Google doesn't show this calendar to the connected account.".into(),
+        ));
     }
     Err(AppError::Unavailable(format!(
         "Google rejected a delete ({status})."
@@ -615,6 +674,9 @@ async fn sync_inner(
         })
         .await?;
     for gid in gone {
+        if state.google.wanted() {
+            return Ok(summary);
+        }
         delete_event(state, &events_url, &token, &gid).await?;
         summary.removed += 1;
         state
@@ -629,6 +691,9 @@ async fn sync_inner(
     // Push.
     let rows = state.db.call(|conn| load_push_rows(conn)).await?;
     for row in rows {
+        if state.google.wanted() {
+            return Ok(summary); // the rest goes out next time
+        }
         let should_exist =
             row.visibility == Visibility::Studio && !row.archived && row.status != "cancelled";
         let synced_id: Option<String> = if !should_exist {
@@ -692,18 +757,19 @@ async fn sync_inner(
             summary.pushed += 1;
             created
         };
-        let (id, version) = (row.id, row.updated_at);
+        let (id, created, version) = (row.id, row.created_at, row.updated_at);
         state
             .db
             .call(move |conn| {
                 // The version that was sent, not the time: an edit made while
                 // Google answered is newer, and goes out next time.
                 let n = conn.execute(
-                    "UPDATE entries SET google_event_id = ?1, google_synced_at = ?2 WHERE id = ?3",
-                    params![synced_id, version, id],
+                    "UPDATE entries SET google_event_id = ?1, google_synced_at = ?2 WHERE id = ?3 AND created_at = ?4",
+                    params![synced_id, version, id, created],
                 )?;
                 if n == 0 {
-                    // Deleted permanently while Google answered.
+                    // Deleted permanently while Google answered. A new entry
+                    // can already have its number.
                     conn.execute(
                         "INSERT OR IGNORE INTO google_removals (event_id) SELECT ?1 WHERE ?1 IS NOT NULL",
                         [synced_id],
