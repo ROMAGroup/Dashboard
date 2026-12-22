@@ -4,6 +4,8 @@
 # stops the server. Usage: scripts/guide-shots.sh [shot-name ...]
 # GUIDE_BROWSERS="chromium firefox webkit" GUIDE_OUT=<dir> only checks: it
 # opens every page in each browser and puts the pictures in <dir>/<browser>/.
+# With GUIDE_DOCKER=1 the browsers run in Playwright's own container image, so
+# nothing is installed on this machine; it only works together with GUIDE_OUT.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -29,9 +31,24 @@ if [ -z "${GUIDE_BROWSERS:-}" ]; then
   exit
 fi
 : "${GUIDE_OUT:?set GUIDE_OUT to a folder for the pictures when GUIDE_BROWSERS is set}"
+mkdir -p "$GUIDE_OUT"
+shots() {
+  if [ -z "${GUIDE_DOCKER:-}" ]; then
+    node scripts/guide-shots.mjs "$@"
+    return
+  fi
+  # The image's browsers only work with the Playwright version it is named
+  # after, so take the version from the installed package.
+  docker run --rm --init --ipc=host --network=host --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e GUIDE_URL -e GUIDE_EMAIL -e GUIDE_PASSWORD -e GUIDE_BROWSER -e GUIDE_OUT \
+    -v "$root/web:$root/web:ro" -v "$out:$out" -w "$root/web" \
+    "mcr.microsoft.com/playwright:v$(node -p 'require("playwright/package.json").version')-noble" \
+    node scripts/guide-shots.mjs "$@"
+}
+out="$(cd "$GUIDE_OUT" && pwd)"
 failed=
 for b in $GUIDE_BROWSERS; do
-  GUIDE_BROWSER="$b" GUIDE_OUT="$GUIDE_OUT/$b" node scripts/guide-shots.mjs "$@" || failed="$failed $b"
+  GUIDE_BROWSER="$b" GUIDE_OUT="$out/$b" shots "$@" || failed="$failed $b"
 done
 if [ -n "$failed" ]; then
   echo "Failed in:$failed" >&2
