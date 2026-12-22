@@ -11,9 +11,11 @@ const MARK = 2;
 
 // `**bold**`, by CommonMark's rules for where a mark may open and close.
 // Code spans and escaped characters are matched first so marks inside them
-// stay as typed. A bold run never crosses a blank line.
+// stay as typed; a run of backticks that closes nothing is passed over whole.
+// A bold run never crosses a blank line. Bold around code or italics stays
+// as typed too.
 const BOLD_RUN =
-  /\\[\s\S]|(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)|(?<!\*)\*\*(?![\s*])(?:(?<=(?:^|[\s\p{P}\p{S}])\*\*)|(?![\p{P}\p{S}]))((?:(?!\n[ \t]*\n)[^*`\\])+?)(?<!\s)\*\*(?!\*)(?:(?<![\p{P}\p{S}]\*\*)|(?=$|[\s\p{P}\p{S}]))/gu;
+  /\\[\s\S]|(`+)(?!`)(?:(?!\n[ \t\r]*\n)[\s\S])*?(?<!`)\1(?!`)|`+|(?<!\*)\*\*(?![\s*])(?:(?<=(?:^|[\s\p{P}\p{S}])\*\*)|(?![\p{P}\p{S}]))((?:(?!\n[ \t\r]*\n)[^*`\\])+?)(?<!\s)\*\*(?!\*)(?:(?<![\p{P}\p{S}]\*\*)|(?=$|[\s\p{P}\p{S}]))/gu;
 
 /** For every character: plain, bold, or part of a `**` mark. */
 function boldMap(text: string): Uint8Array {
@@ -28,9 +30,9 @@ function boldMap(text: string): Uint8Array {
 
 /**
  * `diffWords`, showing bold as bold instead of as `**`. A word that only
- * became bold, or stopped being bold, shows as removed and added again. Any
- * other Markdown (a link's address, a list mark) stays as typed, so a change
- * to it is never hidden.
+ * became bold, or stopped being bold, shows as removed and added again. Other
+ * Markdown (a link's address, a list mark) stays as typed. Two texts that
+ * differ never look the same.
  */
 export function diffMarkdown(before: string, after: string): StyledPart[] {
   const was = boldMap(before);

@@ -8,7 +8,7 @@
 // the pictures go). CI's guide-pictures job uses both to open every page in
 // all three browsers before a merge.
 //
-// Fails when a page logs an error or a desktop table is cut off.
+// Fails when a page crashes or logs an error, or a desktop table is cut off.
 
 import { mkdir } from "node:fs/promises";
 import { chromium, devices, firefox, webkit } from "playwright";
@@ -159,12 +159,13 @@ async function launch() {
     .catch(() => chromium.launch({ channel: "chrome" }));
 }
 
-/** Tables wider than their box: the last columns are cut off until someone scrolls sideways. */
+/** Tables wider than their box: the last columns are cut off, or only there after scrolling sideways. */
 const cutOff = (p) =>
   p.evaluate(() =>
-    [...document.querySelectorAll(".table-wrap")]
-      .filter((w) => w.clientWidth > 0 && w.scrollWidth > w.clientWidth + 1)
-      .map((w) => `${w.querySelector("table")?.className} is ${w.scrollWidth - w.clientWidth} px too wide`),
+    [...document.querySelectorAll("table")]
+      .map((t) => [t, t.offsetWidth - (t.closest(".table-wrap") ?? t.parentElement).clientWidth])
+      .filter(([, over]) => over > 1)
+      .map(([t, over]) => `${t.className} is ${over} px too wide`),
   );
 
 const phoneDevice = { ...devices["iPhone 13"] };
@@ -192,6 +193,7 @@ for (const scheme of ["light"]) {
     });
     const p = await ctx.newPage();
     p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
+    p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));
     await signIn(p);
     for (const s of shots) {
       await s.run(p);

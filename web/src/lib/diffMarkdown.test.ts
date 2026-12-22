@@ -30,6 +30,8 @@ describe("diffMarkdown", () => {
       "a \\**b**",
       "`**a**` and ``x ` **a**``",
       "**a\n\nb**",
+      "**a\r\n\r\nb**",
+      "``a `**b**`",
       "**a:**b",
       "x**(a)** b",
       "**open",
@@ -42,6 +44,26 @@ describe("diffMarkdown", () => {
   });
   it("never hides a change to a link's address", () => {
     expect(diff("[rules](https://a.example)", "[rules](https://b.example)")).toBe("[rules](https://[-a][+b].example)");
+  });
+  it("shows a mark that moved, whatever it touches", () => {
+    for (const [a, b] of [
+      ["**a****b**", "**ab**"],
+      ["***a***", "**a**"],
+      ["**a***", "**a**"],
+      ["`` a ` **b** ``", "`` a ` b ``"],
+    ])
+      expect(diffMarkdown(a, b).some((p) => p.kind !== "same"), `${a} / ${b}`).toBe(true);
+  });
+  it("reads a long run of backticks once, not once per backtick", () => {
+    const time = (n: number) => {
+      const text = "`".repeat(n);
+      const start = performance.now();
+      for (let i = 0; i < 5; i++) diffMarkdown(text, text);
+      return performance.now() - start;
+    };
+    time(4_000);
+    // Eight times the text: about 8 times the work, not 64.
+    expect(time(32_000)).toBeLessThan(25 * Math.max(time(4_000), 1));
   });
   it("loses no text on either side", () => {
     const before = "**One** two\n\n- three **four five** six `**x**`\n- **seven**";

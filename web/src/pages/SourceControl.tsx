@@ -390,11 +390,11 @@ export function ScNodePage({ slug }: { slug: string }) {
             <thead>
               <tr>
                 <th>Received</th>
-                <th>Version</th>
+                <th className="num">Version</th>
                 <th className="num">Commits</th>
                 <th className="num">Store</th>
                 {n.kind === "instance" && <th className="num hide-sm">Changed</th>}
-                {n.kind === "instance" && <th className="hide-sm">To push / pull</th>}
+                {n.kind === "instance" && <th className="num hide-sm">To push / pull</th>}
                 <th className="num hide-sm">Disk free</th>
               </tr>
             </thead>
