@@ -80,11 +80,13 @@ export interface Body {
   window_days: number;
   /** The body this one sits under; null at the top. */
   parent_id: number | null;
+  /** It, or a body below it, has voted, so its place changes only by a motion. */
+  parent_by_motion: boolean;
   /** Share of yes votes its regulation motions need (its own process). */
   reg_threshold_pct: number;
 }
 
-export type MotionKind = "general" | "appoint" | "remove" | "adopt" | "amend" | "repeal";
+export type MotionKind = "general" | "appoint" | "remove" | "adopt" | "amend" | "repeal" | "move";
 export type VoteChoice = "yes" | "no" | "abstain";
 
 export interface Motion {
@@ -120,6 +122,9 @@ export interface Motion {
   reg_text: string | null;
   /** The version an amendment or repeal was written against. */
   reg_base_version: number | null;
+  /** What a move motion changes: the body, and the one it goes under (null: a top body). */
+  target_body_id: number | null;
+  new_parent_id: number | null;
 }
 
 export interface RegulationVersion {

@@ -116,7 +116,18 @@ not a record visibility and stays text.
   changed or deleted. The page shows word-level changes between versions
   (`web/src/lib/diff.ts`).
 - Bodies can sit under one other body (`bodies.parent_id`, no loops, at
-  most 10 deep). Each body sets `reg_threshold_pct`, its own rule for
+  most 10 deep). A higher body can change a lower one's regulations, so
+  once a body has opened a motion, the chain above it changes only by
+  motion: `motions::ensure_direct_move` refuses a direct move of it or of
+  any body above it, in or out. A `move` motion does it instead
+  (`target_body_id`, `new_parent_id`; null is the top).
+  `motions::check_move`, run when it is proposed and again when it takes
+  effect, lets a body move itself or a body below it, but not out from
+  under a body above the one voting. It needs the higher of the body's
+  two thresholds, because a move can let another body amend its
+  regulations. Each body's founding members are still appointed
+  directly, so whoever fills a higher body that hasn't voted gets a say
+  over a lower one that has. Each body sets `reg_threshold_pct`, its own rule for
   regulation motions (default 67). A regulation's `body_id` is the body
   that adopted it; it binds that body and every body below.
   `motions::at_or_above` decides who may amend or repeal: the owning body

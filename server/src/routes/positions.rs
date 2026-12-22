@@ -15,7 +15,7 @@ use crate::activity::{self, Act};
 use crate::auth::{self, CurrentUser, PERMISSIONS};
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
-use crate::routes::motions::{TIE_BREAKER, seated_on};
+use crate::routes::motions::{TIE_BREAKER, has_voted, seated_on};
 
 /// Most terms shown per position (newest first); older ones stay in the
 /// database and the history.
@@ -347,13 +347,9 @@ fn check_body(conn: &Connection, body_id: Option<i64>) -> AppResult<()> {
 /// decision 1).
 fn ensure_direct_allowed(conn: &Connection, body_id: Option<i64>) -> AppResult<()> {
     let Some(id) = body_id else { return Ok(()) };
-    let (name, started): (String, bool) = conn.query_row(
-        "SELECT name, EXISTS (SELECT 1 FROM motions WHERE body_id = ?1 AND opened_at IS NOT NULL)
-         FROM bodies WHERE id = ?1",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if started {
+    if has_voted(conn, id)? {
+        let name: String =
+            conn.query_row("SELECT name FROM bodies WHERE id = ?1", [id], |r| r.get(0))?;
         return Err(AppError::bad(format!(
             "Seats on {name} change by a motion now that it has started voting. Propose one under Motions."
         )));

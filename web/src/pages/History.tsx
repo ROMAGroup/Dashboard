@@ -49,6 +49,8 @@ export function describeAction(a: Activity): string {
       return "created the body";
     case "body.updated":
       return "edited the body";
+    case "body.moved":
+      return `moved the body ${a.detail}`;
     case "motion.opened":
       return "opened voting on";
     case "motion.voted":
@@ -76,7 +78,7 @@ export function describeAction(a: Activity): string {
 function actorless(a: Activity) {
   if (a.action.startsWith("google")) return "Google Calendar";
   if (a.action === "motion.passed" || a.action === "motion.failed") return "The motion";
-  if (a.action.startsWith("position.") || a.action.startsWith("regulation.")) return "A vote";
+  if (a.action.startsWith("position.") || a.action.startsWith("body.") || a.action.startsWith("regulation.")) return "A vote";
   return "Someone";
 }
 

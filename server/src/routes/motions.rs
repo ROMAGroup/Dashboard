@@ -2,8 +2,9 @@
 //! Board, decides together; its members are the people holding its
 //! positions now, with one vote per person. A member proposes a motion, the
 //! body votes within a window, and the result follows the rule copied onto
-//! the motion when voting opened. A passed appoint or remove motion changes
-//! the seat in the same transaction as the result. Nothing here is deleted.
+//! the motion when voting opened. A passed appoint, remove or move motion
+//! changes the seat or the body's place in the same transaction as the
+//! result. Nothing here is deleted.
 
 use std::collections::BTreeSet;
 
@@ -138,6 +139,9 @@ pub struct BodyOut {
     members: Vec<i64>,
     /// The body this one sits under, if any.
     parent_id: Option<i64>,
+    /// It, or a body below it, has voted, so `parent_id` changes only by a
+    /// motion (`ensure_direct_move`).
+    parent_by_motion: bool,
     /// Share of yes votes its regulation motions need.
     reg_threshold_pct: i64,
 }
@@ -161,6 +165,7 @@ fn load_bodies(conn: &Connection) -> AppResult<Vec<BodyOut>> {
                 archived: r.get(7)?,
                 members: vec![],
                 parent_id: r.get(8)?,
+                parent_by_motion: false,
                 reg_threshold_pct: r.get(9)?,
             })
         })?
@@ -168,6 +173,7 @@ fn load_bodies(conn: &Connection) -> AppResult<Vec<BodyOut>> {
     rows.into_iter()
         .map(|mut b| {
             b.members = members(conn, b.id)?;
+            b.parent_by_motion = voted_at_or_below(conn, b.id)?.is_some();
             Ok(b)
         })
         .collect()
@@ -235,8 +241,112 @@ pub fn at_or_above(conn: &Connection, upper: i64, lower: i64) -> AppResult<bool>
     Ok(upper == lower || ancestors(conn, lower)?.contains(&upper))
 }
 
+/// The bodies below this one, each with how many levels down it is.
+fn below(conn: &Connection, body_id: i64) -> AppResult<Vec<(i64, usize)>> {
+    let mut stmt = conn.prepare_cached(
+        "WITH RECURSIVE under(id, depth) AS (
+           SELECT id, 1 FROM bodies WHERE parent_id = ?1
+           UNION SELECT b.id, u.depth + 1 FROM bodies b JOIN under u ON b.parent_id = u.id
+             WHERE u.depth < 50)
+         SELECT id, depth FROM under ORDER BY depth, id",
+    )?;
+    let rows = stmt
+        .query_map([body_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Whether a body has opened its first motion. From then on its seats, and
+/// the bodies above it, change only by motion.
+pub fn has_voted(conn: &Connection, body_id: i64) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM motions WHERE body_id = ?1 AND opened_at IS NOT NULL)",
+        [body_id],
+        |r| r.get(0),
+    )?)
+}
+
+fn body_name(conn: &Connection, id: i64) -> AppResult<String> {
+    Ok(conn.query_row("SELECT name FROM bodies WHERE id = ?1", [id], |r| r.get(0))?)
+}
+
+/// The nearest body that has voted: this one, or one below it.
+fn voted_at_or_below(conn: &Connection, id: i64) -> AppResult<Option<i64>> {
+    if has_voted(conn, id)? {
+        return Ok(Some(id));
+    }
+    for (b, _) in below(conn, id)? {
+        if has_voted(conn, b)? {
+            return Ok(Some(b));
+        }
+    }
+    Ok(None)
+}
+
+/// A higher body can change a lower one's regulations, so nobody may put a
+/// body that has voted under another, or take it out, without a motion.
+/// Moving a body carries everything below it along, so the bodies below
+/// count too.
+fn ensure_direct_move(conn: &Connection, id: i64) -> AppResult<()> {
+    let Some(voted) = voted_at_or_below(conn, id)? else {
+        return Ok(());
+    };
+    let name = body_name(conn, voted)?;
+    Err(AppError::bad(if voted == id {
+        format!(
+            "Which body {name} sits under changes by a motion now that it has started voting. Propose one under Motions."
+        )
+    } else {
+        format!(
+            "{name}, a body below this one, has started voting, so where this one sits changes by a motion. Propose one under Motions."
+        )
+    }))
+}
+
+/// Checks a motion of body `by` may put `target` under `parent` (None: at
+/// the top). A body rules itself and the bodies below it, so it may place
+/// those, but it can't take one away from a body above itself.
+fn check_move(conn: &Connection, by: i64, target: i64, parent: Option<i64>) -> AppResult<()> {
+    let now_under: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT parent_id FROM bodies WHERE id = ?1 AND archived = 0",
+            [target],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(now_under) = now_under else {
+        return Err(AppError::bad("Choose the body to move."));
+    };
+    if !at_or_above(conn, by, target)? {
+        return Err(AppError::bad(
+            "A body's motions can only move the body itself or one below it.",
+        ));
+    }
+    if now_under == parent {
+        return Err(AppError::bad("It already sits there."));
+    }
+    check_parent(conn, Some(target), parent)?;
+    let mut still_above = Vec::new();
+    if let Some(p) = parent {
+        still_above.push(p);
+        still_above.extend(ancestors(conn, p)?);
+    }
+    // Nearest first, so the last one lost is the highest, and may agree.
+    if let Some(lost) = ancestors(conn, by)?
+        .into_iter()
+        .rfind(|a| !still_above.contains(a))
+    {
+        let name = body_name(conn, lost)?;
+        return Err(AppError::bad(format!(
+            "That would take it out from under {name}, which only a motion of {name} can do."
+        )));
+    }
+    Ok(())
+}
+
 /// Checks a body may sit under `parent`: it exists, is in use, isn't the
-/// body itself or below it, and the chain stays shallow.
+/// body itself or below it, and the chain, with everything below the body,
+/// stays shallow.
 fn check_parent(conn: &Connection, id: Option<i64>, parent: Option<i64>) -> AppResult<()> {
     let Some(p) = parent else { return Ok(()) };
     let ok: bool = conn.query_row(
@@ -253,7 +363,11 @@ fn check_parent(conn: &Connection, id: Option<i64>, parent: Option<i64>) -> AppR
             "A body can't sit under itself or a body below it.",
         ));
     }
-    if above.len() + 1 >= MAX_DEPTH {
+    let deepest = match id {
+        Some(me) => below(conn, me)?.last().map_or(0, |(_, d)| *d),
+        None => 0,
+    };
+    if above.len() + 1 + deepest >= MAX_DEPTH {
         return Err(AppError::bad("Bodies can nest at most 10 deep."));
     }
     Ok(())
@@ -351,6 +465,8 @@ fn voting_rule(conn: &Connection, id: i64) -> AppResult<(i64, i64, i64, i64)> {
 }
 
 /// Changes a body. Motions already open keep the rule they opened with.
+/// Its place under another body changes here only until it, or a body below
+/// it, has voted.
 pub async fn update_body(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -362,7 +478,16 @@ pub async fn update_body(
     state
         .db
         .call(move |conn| {
-            check_parent(conn, Some(id), input.parent_id)?;
+            let parent: Option<i64> = conn
+                .query_row("SELECT parent_id FROM bodies WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .ok_or(AppError::NotFound)?;
+            if input.parent_id != parent {
+                check_parent(conn, Some(id), input.parent_id)?;
+                ensure_direct_move(conn, id)?;
+            }
             // An easier rule can hand out the body's seats as surely as
             // filling them, so changing it needs the same.
             let rule = (
@@ -375,27 +500,23 @@ pub async fn update_body(
                 ensure_can_seat(conn, &user, Some(id))?;
             }
             let tx = conn.transaction()?;
-            let n = tx
-                .execute(
-                    "UPDATE bodies SET name = ?1, kind = ?2, description = ?3, quorum_pct = ?4,
+            tx.execute(
+                "UPDATE bodies SET name = ?1, kind = ?2, description = ?3, quorum_pct = ?4,
                      threshold_pct = ?5, window_days = ?6, parent_id = ?8, reg_threshold_pct = ?9
                      WHERE id = ?7",
-                    params![
-                        name,
-                        input.kind,
-                        description,
-                        input.quorum_pct,
-                        input.threshold_pct,
-                        input.window_days,
-                        id,
-                        input.parent_id,
-                        input.reg_threshold_pct
-                    ],
-                )
-                .map_err(name_conflict)?;
-            if n == 0 {
-                return Err(AppError::NotFound);
-            }
+                params![
+                    name,
+                    input.kind,
+                    description,
+                    input.quorum_pct,
+                    input.threshold_pct,
+                    input.window_days,
+                    id,
+                    input.parent_id,
+                    input.reg_threshold_pct
+                ],
+            )
+            .map_err(name_conflict)?;
             activity::log(
                 &tx,
                 Some(user.id),
@@ -458,6 +579,10 @@ pub struct MotionOut {
     reg_title: Option<String>,
     reg_text: Option<String>,
     reg_base_version: Option<i64>,
+    /// What a move motion changes: the body, and the one it goes under
+    /// (null: none, a top body).
+    target_body_id: Option<i64>,
+    new_parent_id: Option<i64>,
 }
 
 struct Row {
@@ -479,11 +604,13 @@ struct Row {
     reg_title: Option<String>,
     reg_text: Option<String>,
     reg_base_version: Option<i64>,
+    target_body_id: Option<i64>,
+    new_parent_id: Option<i64>,
 }
 
 const ROW_COLS: &str = "id, body_id, title, kind, position_key, user_id, term_id, proposer_id,
      visibility, status, closes_at, quorum_pct, threshold_pct, electorate,
-     regulation_id, reg_title, reg_text, reg_base_version";
+     regulation_id, reg_title, reg_text, reg_base_version, target_body_id, new_parent_id";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -505,6 +632,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         reg_title: r.get(15)?,
         reg_text: r.get(16)?,
         reg_base_version: r.get(17)?,
+        target_body_id: r.get(18)?,
+        new_parent_id: r.get(19)?,
     })
 }
 
@@ -737,6 +866,30 @@ fn apply(tx: &Transaction, m: &Row) -> AppResult<Result<(), String>> {
             )?;
             Ok(Ok(()))
         }
+        "move" => {
+            let Some(target) = m.target_body_id else {
+                return Ok(Err("it names no body".into()));
+            };
+            // The bodies may have been rearranged while the motion was open.
+            match check_move(tx, m.body_id, target, m.new_parent_id) {
+                Err(AppError::BadRequest(why)) => return Ok(Err(why)),
+                other => other?,
+            }
+            tx.execute(
+                "UPDATE bodies SET parent_id = ?1 WHERE id = ?2",
+                params![m.new_parent_id, target],
+            )?;
+            let place = match m.new_parent_id {
+                Some(p) => format!("under {}", body_name(tx, p)?),
+                None => "to the top".into(),
+            };
+            activity::log(
+                tx,
+                None,
+                Act::studio("body.moved", &body_name(tx, target)?, place),
+            )?;
+            Ok(Ok(()))
+        }
         "adopt" | "amend" | "repeal" => crate::routes::regulations::apply(
             tx,
             m.id,
@@ -910,6 +1063,8 @@ fn to_out(conn: &Connection, user: &CurrentUser, m: Row) -> AppResult<MotionOut>
         reg_title: m.reg_title,
         reg_text: m.reg_text,
         reg_base_version: m.reg_base_version,
+        target_body_id: m.target_body_id,
+        new_parent_id: m.new_parent_id,
     })
 }
 
@@ -961,6 +1116,11 @@ pub struct MotionInput {
     /// motion is refused if the regulation has changed since.
     #[serde(default)]
     reg_base_version: Option<i64>,
+    /// The body to move, and the one to put it under (none: at the top).
+    #[serde(default)]
+    target_body_id: Option<i64>,
+    #[serde(default)]
+    new_parent_id: Option<i64>,
     #[serde(default = "studio")]
     visibility: String,
     /// Open voting at once instead of keeping a draft.
@@ -1025,6 +1185,7 @@ pub async fn create(
                     .unwrap_or(false))
             };
             let mut reg: RegChange = (None, None, None, None);
+            let mut moves: (Option<i64>, Option<i64>) = (None, None);
             let (position_key, user_id, term_id) = match input.kind.as_str() {
                 "general" => (None, None, None),
                 "appoint" => {
@@ -1073,13 +1234,26 @@ pub async fn create(
                     reg = regulation_change(conn, &input)?;
                     (None, None, None)
                 }
+                "move" => {
+                    if input.visibility != "studio" {
+                        return Err(AppError::bad(
+                            "Everyone can see how the bodies are arranged, so motions about it are for the whole studio too.",
+                        ));
+                    }
+                    let Some(target) = input.target_body_id else {
+                        return Err(AppError::bad("Choose the body to move."));
+                    };
+                    check_move(conn, input.body_id, target, input.new_parent_id)?;
+                    moves = (Some(target), input.new_parent_id);
+                    (None, None, None)
+                }
                 _ => return Err(AppError::bad("Unknown kind of motion.")),
             };
             let tx = conn.transaction()?;
             tx.execute(
                 "INSERT INTO motions (body_id, title, text, kind, position_key, user_id, term_id, proposer_id, visibility, created_at,
-                   regulation_id, reg_title, reg_text, reg_base_version)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                   regulation_id, reg_title, reg_text, reg_base_version, target_body_id, new_parent_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     input.body_id,
                     title,
@@ -1094,7 +1268,9 @@ pub async fn create(
                     reg.0,
                     reg.1,
                     reg.2,
-                    reg.3
+                    reg.3,
+                    moves.0,
+                    moves.1
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -1129,10 +1305,12 @@ fn open_in(tx: &Transaction, user: &CurrentUser, id: i64) -> AppResult<()> {
         ));
     }
     // Removals need at least two thirds; regulations follow the body's own
-    // rule for them.
+    // rule for them. A move can put another body above this one, able to
+    // change its regulations, so it needs as many votes as doing that here.
     let threshold = match m.kind.as_str() {
         "remove" => threshold.max(TWO_THIRDS),
         "adopt" | "amend" | "repeal" => reg_threshold,
+        "move" => threshold.max(reg_threshold),
         _ => threshold,
     };
     let start = chrono::Utc::now();

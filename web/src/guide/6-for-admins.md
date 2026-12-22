@@ -34,7 +34,9 @@ Admins have every permission through their role, and there is always at least on
 
 A body is a board, council or committee whose members vote. Make one under **Governance > New body** and set its rule: how many members must vote, the share of yes votes needed (50 means more yes than no), and how many days voting stays open. Then, when making or editing a position, choose the body under **Seat on a body**; whoever holds that position is a member. Use **Sits under** to place a body under another, such as an Art council under the Board, and **Yes needed for regulations** to set its own process for regulations (67 is two thirds). A body can't sit under itself or a body below it.
 
-Appoint the body's first members directly. Once it opens its first motion, its seats change only by motion, though anyone can still step down. Changing a body's rule affects motions opened afterwards, not ones already open. People with **Propose in any body** can propose motions in a body they don't sit on, but only members vote.
+Appoint the body's first members directly. Once it opens its first motion, its seats change only by motion, though anyone can still step down. The same goes for what it sits under, and for what the bodies above it sit under: a higher body can change its regulations, so nobody is put above it, or taken away, without a vote. Fill the highest bodies first: until a body has voted, whoever you appoint to it directly also gets a say over the bodies under it.
+
+To move a body that has voted, pick **Propose a motion** and **Move a body**. A body can move itself or one under it, but not out from under a body above it; that takes a motion of the higher body. It needs as many yes votes as changing one of the body's regulations, or as its other motions if that is more. Changing a body's rule affects motions opened afterwards, not ones already open. People with **Propose in any body** can propose motions in a body they don't sit on, but only members vote.
 
 ## Teams
 

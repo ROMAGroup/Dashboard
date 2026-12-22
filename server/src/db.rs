@@ -18,6 +18,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (7, include_str!("../migrations/0007_body_hierarchy.sql")),
     (8, include_str!("../migrations/0008_activity_team.sql")),
     (9, include_str!("../migrations/0009_sourcecontrol.sql")),
+    (10, include_str!("../migrations/0010_move_motions.sql")),
 ];
 
 #[derive(Clone)]
@@ -44,15 +45,25 @@ impl Db {
     fn migrate(&self) -> AppResult<()> {
         let mut conn = self.lock();
         let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // Rebuilding a table other tables point at needs foreign keys off,
+        // which SQLite allows only outside a transaction. Each migration is
+        // checked before it commits instead, so none can leave a dangling row.
+        conn.pragma_update(None, "foreign_keys", false)?;
         for (version, sql) in MIGRATIONS {
             if *version > current {
                 let tx = conn.transaction()?;
                 tx.execute_batch(sql)?;
+                if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+                    return Err(AppError::internal(format!(
+                        "migration {version} would leave rows pointing at nothing"
+                    )));
+                }
                 tx.pragma_update(None, "user_version", version)?;
                 tx.commit()?;
                 tracing::info!(version, "applied database migration");
             }
         }
+        conn.pragma_update(None, "foreign_keys", true)?;
         Ok(())
     }
 
@@ -90,4 +101,108 @@ pub fn now() -> String {
 
 pub fn ts(t: chrono::DateTime<chrono::Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let n = stmt.column_count();
+        stmt.query_map([], |r| {
+            (0..n)
+                .map(|i| Ok(format!("{:?}", r.get::<_, rusqlite::types::Value>(i)?)))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap()
+        .map(|r| r.unwrap().join("|"))
+        .collect()
+    }
+
+    /// An in-memory database as version 9 left it, with the demo's data.
+    fn version_9() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        for (v, sql) in MIGRATIONS.iter().filter(|(v, _)| *v < 10) {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", v).unwrap();
+        }
+        crate::seed::seed_demo(&mut conn).unwrap();
+        conn
+    }
+
+    /// 0010 rebuilds `motions`, which votes and regulations point at. A
+    /// database from before it keeps every row, and its foreign keys.
+    #[test]
+    fn rebuilding_motions_keeps_every_row_and_link() {
+        let conn = version_9();
+        // The demo repeals nothing, so add that link too.
+        conn.execute_batch(
+            "UPDATE regulations SET status = 'repealed', repealed_by = 5 WHERE id = 2",
+        )
+        .unwrap();
+        let motions = "SELECT id, body_id, title, text, kind, position_key, user_id, term_id, proposer_id,
+            visibility, status, created_at, opened_at, closes_at, decided_at, quorum_pct, threshold_pct,
+            electorate, yes, no, abstain, outcome, regulation_id, reg_title, reg_text, reg_base_version
+            FROM motions ORDER BY id";
+        let others = [
+            "SELECT * FROM votes ORDER BY motion_id, user_id",
+            "SELECT * FROM regulations ORDER BY id",
+            "SELECT * FROM regulation_versions ORDER BY id",
+        ];
+        let before = rows(&conn, motions);
+        let before_others = others.map(|q| rows(&conn, q));
+        assert!(before.len() >= 6 && before_others.iter().all(|r| !r.is_empty()));
+
+        let db = Db(Arc::new(Mutex::new(conn)));
+        db.migrate().unwrap();
+        let conn = db.lock();
+        assert_eq!(rows(&conn, motions), before);
+        assert_eq!(others.map(|q| rows(&conn, q)), before_others);
+        assert_eq!(rows(&conn, "PRAGMA user_version"), ["Integer(10)"]);
+        assert_eq!(
+            rows(
+                &conn,
+                "SELECT name FROM sqlite_master WHERE tbl_name = 'motions' AND type = 'index' ORDER BY name"
+            ),
+            [r#"Text("motions_body")"#, r#"Text("motions_open")"#]
+        );
+        // Links are enforced again, to the rebuilt table.
+        for bad in [
+            "INSERT INTO votes (motion_id, user_id, choice, at) VALUES (999, 1, 'yes', 'x')",
+            "DELETE FROM motions WHERE id = 1",
+            "UPDATE motions SET kind = 'nope' WHERE id = 1",
+            "UPDATE motions SET kind = 'move', target_body_id = 999 WHERE id = 1",
+        ] {
+            assert!(conn.execute(bad, []).is_err(), "{bad}");
+        }
+        conn.execute(
+            "UPDATE motions SET kind = 'move', target_body_id = 2 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// A migration that would leave a row pointing at nothing changes nothing.
+    #[test]
+    fn a_migration_that_breaks_a_link_is_undone() {
+        let conn = version_9();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO votes (motion_id, user_id, choice, at) VALUES (999, 1, 'yes', 'x');",
+        )
+        .unwrap();
+        let db = Db(Arc::new(Mutex::new(conn)));
+        assert!(db.migrate().is_err());
+        let conn = db.lock();
+        assert_eq!(rows(&conn, "PRAGMA user_version"), ["Integer(9)"]);
+        assert_eq!(
+            rows(
+                &conn,
+                "SELECT name FROM pragma_table_info('motions') WHERE name = 'target_body_id'"
+            ),
+            Vec::<String>::new()
+        );
+    }
 }

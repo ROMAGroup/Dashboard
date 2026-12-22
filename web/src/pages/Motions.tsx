@@ -40,6 +40,19 @@ export function bodyAndBelow(id: number, bodies: Body[]) {
   return bodies.filter((b) => b.id === id || bodiesAbove(b.id, bodies).includes(id)).map((b) => b.id);
 }
 
+/** Where a motion of `by` may put `target`: under one of these, or at the
+ *  top. It can't go under itself, stay where it is, or leave a body above
+ *  `by`; the server checks the same (`check_move`). */
+export function placesFor(by: number, target: number, bodies: Body[]) {
+  const current = bodies.find((b) => b.id === target)?.parent_id ?? null;
+  const keep = bodiesAbove(by, bodies);
+  const own = bodyAndBelow(target, bodies);
+  return {
+    top: keep.length === 0 && current !== null,
+    under: bodies.filter((b) => b.id !== current && !own.includes(b.id) && keep.every((k) => k === b.id || bodiesAbove(b.id, bodies).includes(k))),
+  };
+}
+
 /** Bodies in tree order, each with how deep it sits. */
 export function bodyTree(bodies: Body[]) {
   const out: { body: Body; depth: number }[] = [];
@@ -114,13 +127,19 @@ export function MotionsSection({ bodies, positions, regulations }: { bodies: Bod
   );
 }
 
-function effectText(m: Motion, positions: PositionDef[], regulations: Regulation[], userName: (id: number) => string) {
+function effectText(m: Motion, bodies: Body[], positions: PositionDef[], regulations: Regulation[], userName: (id: number) => string) {
   const seat = positions.find((p) => p.key === m.position_key)?.name ?? m.position_key;
   const reg = regulations.find((r) => r.id === m.regulation_id);
   const rn = reg ? `R-${reg.number} ${reg.title}` : "a regulation";
   if (m.kind === "adopt") return `Adopts a new regulation, "${m.reg_title}", for this body and the bodies under it.`;
   if (m.kind === "amend") return `Changes ${rn} from version ${m.reg_base_version}${reg && m.reg_title !== reg.title ? `, renaming it "${m.reg_title}"` : ""}.`;
   if (m.kind === "repeal") return `Repeals ${rn}.`;
+  if (m.kind === "move") {
+    const name = (id: number | null) => bodies.find((b) => b.id === id)?.name ?? "a body";
+    return m.new_parent_id === null
+      ? `Makes ${name(m.target_body_id)} a top body, so no higher body's regulations bind it.`
+      : `Puts ${name(m.target_body_id)} under ${name(m.new_parent_id)}, which can then change its regulations and those of the bodies under it.`;
+  }
   if (m.kind === "appoint" && m.user_id) return `Gives ${userName(m.user_id)} a seat as ${seat}.`;
   if (m.kind === "remove" && m.user_id) return `Ends ${userName(m.user_id)}'s term as ${seat}.`;
   return null;
@@ -132,7 +151,7 @@ function MotionItem({ m, bodies, positions, regulations }: { m: Motion; bodies: 
   const body = bodies.find((b) => b.id === m.body_id);
   const mine = m.votes.find((v) => v.user_id === me.id)?.choice;
   const left = m.closes_at ? daysUntil(new Date(m.closes_at)) : null;
-  const effect = effectText(m, positions, regulations, userName);
+  const effect = effectText(m, bodies, positions, regulations, userName);
   const base = regulations.find((r) => r.id === m.regulation_id)?.versions.find((v) => v.version === m.reg_base_version);
   const voted = m.votes.length;
   const cast = (choice: VoteChoice) =>
@@ -218,6 +237,8 @@ function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bod
   const [who, setWho] = useState("");
   const [term, setTerm] = useState("");
   const [membersOnly, setMembersOnly] = useState(false);
+  const [target, setTarget] = useState("");
+  const [place, setPlace] = useState("");
   const [regId, setRegId] = useState("");
   const [regTitle, setRegTitle] = useState("");
   const [regText, setRegText] = useState("");
@@ -226,8 +247,17 @@ function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bod
   const below = bodyAndBelow(Number(bodyId), allBodies);
   const changeable = inForce.filter((r) => r.body_id === null || below.includes(r.body_id));
   const chosenBody = allBodies.find((b) => b.id === Number(bodyId));
-  const regRule = chosenBody ? ` (needs ${chosenBody.reg_threshold_pct === 50 ? "more yes than no" : chosenBody.reg_threshold_pct === 67 ? "two thirds" : `${chosenBody.reg_threshold_pct}%`})` : "";
+  const needs = (pct: number) => ` (needs ${pct === 50 ? "more yes than no" : pct === 67 ? "two thirds" : `${pct}%`})`;
+  const regRule = chosenBody ? needs(chosenBody.reg_threshold_pct) : "";
+  const moveRule = chosenBody ? needs(Math.max(chosenBody.threshold_pct, chosenBody.reg_threshold_pct)) : "";
+  const movable = allBodies.filter((b) => {
+    const p = placesFor(Number(bodyId), b.id, allBodies);
+    return below.includes(b.id) && (p.top || p.under.length > 0);
+  });
+  const places = placesFor(Number(bodyId), Number(target), allBodies);
   const isReg = kind === "adopt" || kind === "amend" || kind === "repeal";
+  // Everyone sees the regulations and how the bodies are arranged.
+  const forAll = isReg || kind === "move";
   const chooseReg = (id: string) => {
     setRegId(id);
     const r = changeable.find((x) => String(x.id) === id);
@@ -254,7 +284,9 @@ function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bod
         reg_base_version: kind === "amend" || kind === "repeal" ? (changeable.find((x) => String(x.id) === regId)?.versions[0]?.version ?? null) : null,
         reg_title: kind === "adopt" || kind === "amend" ? regTitle : null,
         reg_text: kind === "adopt" || kind === "amend" ? regText : null,
-        visibility: membersOnly && !isReg ? "body" : "studio",
+        target_body_id: kind === "move" ? Number(target) : null,
+        new_parent_id: kind === "move" && place !== "top" ? Number(place) : null,
+        visibility: membersOnly && !forAll ? "body" : "studio",
         open,
       }),
     );
@@ -268,7 +300,15 @@ function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bod
       <div className="row-2">
         <Field label="Body">
           {(id) => (
-            <select id={id} value={bodyId} onChange={(e) => setBodyId(e.target.value)}>
+            <select
+              id={id}
+              value={bodyId}
+              onChange={(e) => {
+                setBodyId(e.target.value);
+                setTarget("");
+                setPlace("");
+              }}
+            >
               {bodies.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
@@ -286,6 +326,7 @@ function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bod
               <option value="adopt">Adopt a regulation{regRule}</option>
               {changeable.length > 0 && <option value="amend">Change a regulation{regRule}</option>}
               {changeable.length > 0 && <option value="repeal">Repeal a regulation{regRule}</option>}
+              {(movable.length > 0 || kind === "move") && <option value="move">Move a body{moveRule}</option>}
             </select>
           )}
         </Field>
@@ -340,6 +381,44 @@ function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bod
           )}
         </Field>
       )}
+      {kind === "move" && (
+        <div className="row-2">
+          <Field label="Body to move" hint="This body, or one under it. The bodies under it move along.">
+            {(id) => (
+              <select
+                id={id}
+                required
+                value={target}
+                onChange={(e) => {
+                  setTarget(e.target.value);
+                  setPlace("");
+                }}
+              >
+                <option value="">Choose a body</option>
+                {movable.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <Field label="Where it goes" hint="A body follows the regulations of every body above it, and those can change its own.">
+            {(id) => (
+              <select id={id} required disabled={!target} value={place} onChange={(e) => setPlace(e.target.value)}>
+                <option value="">Choose a place</option>
+                {target && places.top && <option value="top">Under nothing (a top body)</option>}
+                {target &&
+                  places.under.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      Under {b.name}
+                    </option>
+                  ))}
+              </select>
+            )}
+          </Field>
+        </div>
+      )}
       {(kind === "amend" || kind === "repeal") && (
         <Field label="Regulation">
           {(id) => (
@@ -364,8 +443,8 @@ function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bod
           </Field>
         </>
       )}
-      {isReg ? (
-        <p className="muted">Regulations are for the whole studio, so everyone can see this motion.</p>
+      {forAll ? (
+        <p className="muted">{isReg ? "Regulations are" : "How the bodies are arranged is"} for the whole studio, so everyone can see this motion.</p>
       ) : (
         <label className="check">
           <input type="checkbox" checked={membersOnly} onChange={(e) => setMembersOnly(e.target.checked)} />
@@ -517,9 +596,16 @@ function BodyForm({ body, bodies, locked, onDone }: { body?: Body; bodies: Body[
         </Field>
       </div>
       <div className="row-2">
-        <Field label="Sits under" hint="Its regulations bind it and the bodies under it. A higher body's regulations bind it too.">
+        <Field
+          label="Sits under"
+          hint={
+            body?.parent_by_motion
+              ? "It, or a body under it, has started voting, so this changes by a motion. Propose one under Motions."
+              : "Its regulations bind it and the bodies under it. A higher body's regulations bind it too. Once it has voted, this changes by motion."
+          }
+        >
           {(id) => (
-            <select id={id} value={parent} onChange={(e) => setParent(e.target.value)}>
+            <select id={id} value={parent} disabled={body?.parent_by_motion} onChange={(e) => setParent(e.target.value)}>
               <option value="">Nothing (a top body)</option>
               {parents.map((b) => (
                 <option key={b.id} value={b.id}>
