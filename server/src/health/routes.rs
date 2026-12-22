@@ -520,14 +520,14 @@ pub async fn history(
             let mut trends: BTreeMap<String, Vec<Value>> = BTreeMap::new();
             let mut bench_trends: BTreeMap<String, Vec<Value>> = BTreeMap::new();
             for c in commits.iter().rev().filter(|c| c.first_seen >= since) {
-                let mut latest: BTreeMap<&str, &engine::RunData> = BTreeMap::new();
+                let mut runs: BTreeMap<&str, Vec<&engine::RunData>> = BTreeMap::new();
                 for r in c.runs.iter().filter(|r| r.conclusion != "cancelled") {
-                    let e = latest.entry(r.check.as_str()).or_insert(r);
-                    if (r.attempt, r.received_at) > (e.attempt, e.received_at) {
-                        *e = r;
-                    }
+                    runs.entry(r.check.as_str()).or_default().push(r);
                 }
-                for (check, r) in latest {
+                for (check, runs) in runs {
+                    let Some(r) = engine::deciding_run(runs.into_iter()) else {
+                        continue;
+                    };
                     trends.entry(check.to_string()).or_default().push(json!({
                         "sha": c.sha, "at": c.order_at, "duration_ms": r.duration_ms,
                         "tests": r.tests_total, "failed": r.tests_failed, "coverage": r.coverage_lines,
