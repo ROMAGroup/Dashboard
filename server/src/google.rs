@@ -103,6 +103,7 @@ pub async fn settings(
     if cal.is_empty() || cal.len() > 300 || cal.chars().any(char::is_whitespace) {
         return Err(AppError::bad("Enter a calendar ID, or \"primary\"."));
     }
+    let _one = state.google_lock.lock().await;
     state
         .db
         .call(move |conn| {
@@ -112,7 +113,7 @@ pub async fn settings(
             )?;
             if n > 0 {
                 // Entries pushed to the old calendar get pushed again to the new one.
-                conn.execute("UPDATE entries SET google_event_id = NULL, google_synced_at = NULL WHERE source = 'dashboard'", [])?;
+                forget_events(conn)?;
                 activity::log(conn, Some(user.id), Act::admin("google.calendar", "Google Calendar", format!("Now syncing calendar {cal}")))?;
             }
             Ok(Json(json!({ "ok": true })))
@@ -266,16 +267,36 @@ async fn finish_connect(state: &AppState, q: CallbackQuery) -> AppResult<()> {
         .and_then(email_from_id_token)
         .unwrap_or_default();
     let encrypted = crypto::encrypt(&key, &refresh)?;
+    let _one = state.google_lock.lock().await;
     state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
+            // The event ids on entries belong to one calendar. A shared one is
+            // the same for every account; "primary" is each account's own.
+            let last: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT account_email, calendar_id FROM google_sync
+                     UNION ALL SELECT account_email, calendar_id FROM google_last LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let calendar = match last {
+                Some((account, cal)) if cal != "primary" || (account == email && !email.is_empty()) => cal,
+                _ => {
+                    forget_events(&tx)?;
+                    "primary".to_string()
+                }
+            };
             tx.execute(
                 "INSERT INTO google_sync (id, account_email, refresh_token, calendar_id, connected_by, connected_at)
-                 VALUES (1, ?1, ?2, 'primary', ?3, ?4)
-                 ON CONFLICT(id) DO UPDATE SET account_email = excluded.account_email, refresh_token = excluded.refresh_token,
+                 VALUES (1, ?1, ?2, ?5, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET refresh_token = excluded.refresh_token,
+                    sync_token = CASE WHEN account_email = excluded.account_email THEN sync_token END,
+                    account_email = excluded.account_email,
                     connected_by = excluded.connected_by, connected_at = excluded.connected_at, last_error = NULL",
-                params![email, encrypted, user_id, now()],
+                params![email, encrypted, user_id, now(), calendar],
             )?;
             activity::log(&tx, Some(user_id), Act::admin("google.connected", "Google Calendar", format!("Connected {email}")))?;
             tx.commit()?;
@@ -290,15 +311,19 @@ pub async fn disconnect(
     user: CurrentUser,
 ) -> AppResult<Json<Value>> {
     user.require("integrations.manage")?;
+    let _one = state.google_lock.lock().await;
     state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
-            tx.execute("DELETE FROM google_sync WHERE id = 1", [])?;
+            // Entries keep their event ids: without them, connecting again
+            // would put every event in the calendar a second time.
             tx.execute(
-                "UPDATE entries SET google_event_id = NULL, google_synced_at = NULL",
+                "INSERT OR REPLACE INTO google_last (id, account_email, calendar_id)
+                 SELECT 1, account_email, calendar_id FROM google_sync",
                 [],
             )?;
+            tx.execute("DELETE FROM google_sync WHERE id = 1", [])?;
             activity::log(
                 &tx,
                 Some(user.id),
@@ -312,6 +337,17 @@ pub async fn disconnect(
             Ok(Json(json!({ "ok": true })))
         })
         .await
+}
+
+/// For a calendar that holds none of the events sent so far: entries are
+/// sent again as new ones.
+fn forget_events(conn: &Connection) -> AppResult<()> {
+    conn.execute(
+        "UPDATE entries SET google_event_id = NULL, google_synced_at = NULL WHERE source = 'dashboard'",
+        [],
+    )?;
+    conn.execute("DELETE FROM google_removals", [])?;
+    Ok(())
 }
 
 pub async fn sync_now(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
@@ -368,6 +404,7 @@ struct PushRow {
     archived: bool,
     google_event_id: Option<String>,
     location: String,
+    updated_at: String,
 }
 
 fn next_date(d: &str) -> String {
@@ -433,7 +470,7 @@ pub struct PushRowView<'a> {
 fn load_push_rows(conn: &Connection) -> AppResult<Vec<PushRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, kind, title, body, date_start, date_end, all_day, status, visibility, archived_at IS NOT NULL,
-                google_event_id, json_extract(data, '$.location')
+                google_event_id, json_extract(data, '$.location'), updated_at
          FROM entries
          WHERE source = 'dashboard' AND kind IN ('meeting', 'event', 'milestone') AND date_start IS NOT NULL
            AND (google_event_id IS NOT NULL OR (visibility = 'studio' AND archived_at IS NULL AND status != 'cancelled'))
@@ -456,6 +493,7 @@ fn load_push_rows(conn: &Connection) -> AppResult<Vec<PushRow>> {
                 archived: r.get(9)?,
                 google_event_id: r.get(10)?,
                 location: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
+                updated_at: r.get(12)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -473,6 +511,7 @@ pub struct Summary {
 pub async fn run_sync(state: &AppState) -> AppResult<Value> {
     let g = google(state)?.clone();
     let key = key(state)?;
+    let _one = state.google_lock.lock().await;
     let conn_row = state
         .db
         .call(|conn| {
@@ -536,6 +575,24 @@ pub async fn run_sync(state: &AppState) -> AppResult<Value> {
     result.map(|s| json!(s))
 }
 
+/// Deletes one event. One that is already gone counts as deleted.
+async fn delete_event(state: &AppState, events_url: &str, token: &str, gid: &str) -> AppResult<()> {
+    let res = state
+        .http
+        .delete(format!("{events_url}/{}", enc(gid)))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
+    let status = res.status();
+    if status.is_success() || matches!(status.as_u16(), 404 | 410) {
+        return Ok(());
+    }
+    Err(AppError::Unavailable(format!(
+        "Google rejected a delete ({status})."
+    )))
+}
+
 async fn sync_inner(
     state: &AppState,
     g: &GoogleConfig,
@@ -547,6 +604,28 @@ async fn sync_inner(
     let events_url = format!("{}/calendars/{}/events", g.api_base, enc(&c.calendar_id));
     let mut summary = Summary::default();
 
+    // Events of entries that were deleted permanently.
+    let gone: Vec<String> = state
+        .db
+        .call(|conn| {
+            let mut stmt = conn.prepare("SELECT event_id FROM google_removals LIMIT 500")?;
+            Ok(stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?)
+        })
+        .await?;
+    for gid in gone {
+        delete_event(state, &events_url, &token, &gid).await?;
+        summary.removed += 1;
+        state
+            .db
+            .call(move |conn| {
+                conn.execute("DELETE FROM google_removals WHERE event_id = ?1", [gid])?;
+                Ok(())
+            })
+            .await?;
+    }
+
     // Push.
     let rows = state.db.call(|conn| load_push_rows(conn)).await?;
     for row in rows {
@@ -554,22 +633,7 @@ async fn sync_inner(
             row.visibility == Visibility::Studio && !row.archived && row.status != "cancelled";
         let synced_id: Option<String> = if !should_exist {
             if let Some(gid) = &row.google_event_id {
-                let res = state
-                    .http
-                    .delete(format!("{events_url}/{}", enc(gid)))
-                    .bearer_auth(&token)
-                    .send()
-                    .await
-                    .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
-                if !(res.status().is_success()
-                    || res.status().as_u16() == 404
-                    || res.status().as_u16() == 410)
-                {
-                    return Err(AppError::Unavailable(format!(
-                        "Google rejected a delete ({}).",
-                        res.status()
-                    )));
-                }
+                delete_event(state, &events_url, &token, gid).await?;
                 summary.removed += 1;
             }
             None
@@ -628,14 +692,23 @@ async fn sync_inner(
             summary.pushed += 1;
             created
         };
-        let id = row.id;
+        let (id, version) = (row.id, row.updated_at);
         state
             .db
             .call(move |conn| {
-                conn.execute(
+                // The version that was sent, not the time: an edit made while
+                // Google answered is newer, and goes out next time.
+                let n = conn.execute(
                     "UPDATE entries SET google_event_id = ?1, google_synced_at = ?2 WHERE id = ?3",
-                    params![synced_id, now(), id],
+                    params![synced_id, version, id],
                 )?;
+                if n == 0 {
+                    // Deleted permanently while Google answered.
+                    conn.execute(
+                        "INSERT OR IGNORE INTO google_removals (event_id) SELECT ?1 WHERE ?1 IS NOT NULL",
+                        [synced_id],
+                    )?;
+                }
                 Ok(())
             })
             .await?;
