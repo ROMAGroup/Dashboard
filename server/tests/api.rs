@@ -506,6 +506,58 @@ async fn validation_rejects_unsafe_or_broken_input() {
 }
 
 #[tokio::test]
+async fn a_goal_cannot_be_part_of_itself() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut ids = Vec::new();
+    for parent in [None, Some(0), Some(1)] {
+        let parent = parent.map(|i: usize| ids[i]);
+        let r = a
+            .post(
+                "/api/entries",
+                json!({ "kind": "goal", "title": "G", "status": "on_track", "parent_id": parent }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        ids.push(id_of(&r));
+    }
+    let mut put = async |id: i64, parent: Option<i64>| {
+        let body =
+            json!({ "kind": "goal", "title": "G", "status": "on_track", "parent_id": parent });
+        a.put(&format!("/api/entries/{id}"), body).await.status
+    };
+    // Under itself, its part, or a part of its part.
+    for parent in &ids {
+        assert_eq!(put(ids[0], Some(*parent)).await, StatusCode::BAD_REQUEST);
+    }
+    // Anywhere else is fine, and so is saving one that stays where it is.
+    assert_eq!(put(ids[2], Some(ids[0])).await, StatusCode::OK);
+    assert_eq!(put(ids[2], Some(ids[0])).await, StatusCode::OK);
+    assert_eq!(put(ids[1], Some(ids[2])).await, StatusCode::OK);
+    assert_eq!(put(ids[1], None).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn goals_already_in_a_circle_can_be_edited() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let mut a = admin(&router(state.clone())).await;
+    let goal = |parent: Option<i64>, status: &str| json!({ "kind": "goal", "title": "G", "status": status, "parent_id": parent });
+    let one = id_of(&a.post("/api/entries", goal(None, "on_track")).await);
+    let two = id_of(&a.post("/api/entries", goal(Some(one), "on_track")).await);
+    let close = "UPDATE entries SET parent_id = ?1 WHERE id = ?2";
+    state
+        .db
+        .call(move |c| Ok(c.execute(close, [two, one])?))
+        .await
+        .unwrap();
+    let path = format!("/api/entries/{one}");
+    let done = a.put(&path, goal(Some(two), "done")).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.text);
+    let out = a.put(&path, goal(None, "done")).await;
+    assert_eq!(out.status, StatusCode::OK, "{}", out.text);
+}
+
+#[tokio::test]
 async fn concurrent_edits_are_detected() {
     let app = app();
     let mut a = admin(&app).await;

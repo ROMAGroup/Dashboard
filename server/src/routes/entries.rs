@@ -841,6 +841,16 @@ pub fn validate(
     })
 }
 
+/// Whether `id` is `top` or somewhere below it.
+fn is_under(conn: &Connection, id: i64, top: i64) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT e.parent_id FROM entries e JOIN up ON e.id = up.id)
+         SELECT EXISTS(SELECT 1 FROM up WHERE id = ?2)",
+        params![id, top],
+        |r| r.get(0),
+    )?)
+}
+
 fn write_tags(conn: &Connection, id: i64, tags: &[String]) -> AppResult<()> {
     conn.execute("DELETE FROM entry_tags WHERE entry_id = ?1", [id])?;
     for t in tags {
@@ -969,6 +979,14 @@ pub async fn update(
                     )));
                 }
             let c = validate(conn, &user, &old.kind, &input)?;
+            // Goals from before this check can already be in a circle: those
+            // can still be edited.
+            if c.parent_id != old.parent_id
+                && let Some(p) = c.parent_id
+                && is_under(conn, p, id)?
+            {
+                return Err(AppError::bad("This can't be part of something that is part of it."));
+            }
             let changes = describe_changes(&old, &c);
             let tx = conn.transaction()?;
             tx.execute(

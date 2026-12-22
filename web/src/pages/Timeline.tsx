@@ -2,7 +2,7 @@ import { useState } from "react";
 import { GanttChart } from "lucide-react";
 import { useQuery } from "../api";
 import { useApp } from "../context";
-import { addDays, dayKey, entryWhen, fmt, startOfDay } from "../lib/dates";
+import { addDays, dayKey, dayParams, entryWhen, fmt, inDays, startOfDay } from "../lib/dates";
 import { KINDS } from "../lib/kinds";
 import type { Entry, Kind } from "../types";
 import { EntryRow } from "../components/EntryRow";
@@ -20,10 +20,12 @@ export function Timeline() {
   const from = range === "upcoming" ? today : addDays(today, -183);
   const to = range === "upcoming" ? addDays(today, 366) : addDays(today, -1);
   const { data, loading } = useQuery<Entry[]>(
-    kinds.length ? withLens(`/entries?kind=${kinds.join(",")}&from=${dayKey(from)}&to=${dayKey(to)}&sort=${range === "upcoming" ? "date" : "-date"}&limit=1000`) : null,
+    kinds.length ? withLens(`/entries?kind=${kinds.join(",")}${dayParams(from, to)}&sort=${range === "upcoming" ? "date" : "-date"}&limit=1000`) : null,
   );
 
-  const items = (data ?? []).filter((e) => entryWhen(e));
+  // The server orders by UTC; days are the viewer's, so order again.
+  const forward = range === "upcoming" ? 1 : -1;
+  const items = (data ?? []).filter((e) => inDays(e, from, to)).sort((a, b) => forward * (entryWhen(a)!.getTime() - entryWhen(b)!.getTime()));
   // Group by month, then day.
   const months: { key: string; label: string; days: { key: string; date: Date; items: Entry[] }[] }[] = [];
   for (const e of items) {
