@@ -1996,8 +1996,9 @@ async fn lower_bodies_follow_regulations_from_above_and_cannot_change_them() {
     assert_eq!(art["versions"][0]["text"], "Art review, twice.");
     assert_eq!(art["body_id"], council, "it still belongs to the council");
 
-    // If the council moves out from under the Board mid-vote, the Board's
-    // open change to it can no longer take effect.
+    // If the Board lets the council go mid-vote, its open change to the
+    // council's regulation can no longer take effect. Both have voted, so
+    // the council can't be moved directly.
     let m4 = id_of(
         &a.post(
             "/api/motions",
@@ -2012,7 +2013,17 @@ async fn lower_bodies_follow_regulations_from_above_and_cannot_change_them() {
             json!({ "name": "Art council", "kind": "council", "reg_threshold_pct": 50 }),
         )
         .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    let m5 = id_of(
+        &a.post(
+            "/api/motions",
+            json!({ "body_id": board, "title": "Let the council go", "kind": "move",
+                    "target_body_id": council, "open": true }),
+        )
+        .await,
+    );
+    assert_eq!(vote(&mut a, m5, "yes").await, StatusCode::OK);
+    assert_eq!(motion(&mut a, m5).await.unwrap()["status"], "passed");
     assert_eq!(vote(&mut a, m4, "yes").await, StatusCode::OK);
     let m = motion(&mut a, m4).await.unwrap();
     assert_eq!(m["status"], "failed", "{m}");
@@ -2222,13 +2233,11 @@ async fn an_amendment_written_against_an_old_version_is_refused() {
     assert_eq!(reg["status"], "in_force");
 }
 
-/// Issue #44, reproduced: `governance.manage` can put a voting body under a
-/// new body directly, with no motion, and then rule over it from a body the
-/// same person seated themselves in. Asserts the stricter behaviour the
-/// issue suggests (once a body has opened a motion, its parent changes by
-/// motion only); ignored until the studio lead decides the policy.
+/// Issue #44: `governance.manage` could put a voting body under a new body
+/// directly, with no motion, and then rule over it from a body the same
+/// person seated themselves in. Once a body has opened a motion, its parent
+/// changes by motion only.
 #[tokio::test]
-#[ignore = "issue #44: reparenting a voting body directly is a policy decision for the studio lead"]
 async fn issue_44_a_voting_body_cant_be_put_under_a_new_body_directly() {
     let app = app();
     let mut a = admin(&app).await;
@@ -3114,4 +3123,348 @@ async fn choosing_the_studio_lead_needs_a_role_that_could_fill_every_body() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let r = admin.put("/api/positions/studio-lead", moved).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}
+
+/// Makes a body with one seat and puts `uid` in it.
+async fn body_of_one(a: &mut Client, name: &str, parent: Option<i64>, uid: i64) -> i64 {
+    let body = id_of(
+        &a.post(
+            "/api/bodies",
+            json!({ "name": name, "kind": "council", "parent_id": parent }),
+        )
+        .await,
+    );
+    let r = a
+        .post(
+            "/api/positions",
+            json!({ "name": format!("{name} seat"), "body_id": body }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let key = r.body["key"].as_str().unwrap().to_string();
+    let r = a
+        .post(
+            &format!("/api/positions/{key}/terms"),
+            json!({ "user_id": uid }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    body
+}
+
+/// Puts a body somewhere directly, with no motion.
+async fn put_under(a: &mut Client, body: i64, name: &str, parent: Option<i64>) -> StatusCode {
+    a.put(
+        &format!("/api/bodies/{body}"),
+        json!({ "name": name, "kind": "council", "parent_id": parent }),
+    )
+    .await
+    .status
+}
+
+async fn body_row(c: &mut Client, id: i64) -> Value {
+    c.get("/api/bodies").await.body["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == id)
+        .unwrap()
+        .clone()
+}
+
+fn move_motion(by: i64, target: i64, parent: Option<i64>) -> Value {
+    json!({ "body_id": by, "title": "Move it", "kind": "move", "target_body_id": target,
+            "new_parent_id": parent, "open": true })
+}
+
+#[tokio::test]
+async fn nobody_gains_or_ends_rule_over_a_voted_body_without_a_motion() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let mut sol = invite(&mut a, "member", "Sol", "sol@studio.example").await;
+    let sol_id = me(&mut sol).await["id"].as_i64().unwrap();
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    const OK: StatusCode = StatusCode::OK;
+    const NO: StatusCode = StatusCode::BAD_REQUEST;
+
+    // Board > Council > Crew, and a Shadow outside. Until something votes,
+    // governance.manage arranges them freely.
+    let board = body_of_one(&mut a, "Board", None, admin_id).await;
+    let council = body_of_one(&mut a, "Council", Some(board), sol_id).await;
+    let crew = body_of_one(&mut a, "Crew", Some(council), jun_id).await;
+    let shadow = body_of_one(&mut a, "Shadow", None, admin_id).await;
+    assert_eq!(
+        put_under(&mut a, council, "Council", Some(shadow)).await,
+        OK
+    );
+    assert_eq!(put_under(&mut a, council, "Council", Some(board)).await, OK);
+    assert_eq!(body_row(&mut a, council).await["parent_by_motion"], false);
+
+    // A draft isn't a vote yet; opening one is.
+    let first = id_of(
+        &jun.post(
+            "/api/motions",
+            json!({ "body_id": crew, "title": "Begin", "kind": "general" }),
+        )
+        .await,
+    );
+    assert_eq!(body_row(&mut a, crew).await["parent_by_motion"], false);
+    assert_eq!(
+        jun.post(&format!("/api/motions/{first}/open"), json!({}))
+            .await
+            .status,
+        OK
+    );
+
+    // Only the Crew has voted, but moving any body above it would move it
+    // along: put the Council under the Shadow and the Shadow rules the Crew.
+    for (id, name) in [(crew, "Crew"), (council, "Council"), (board, "Board")] {
+        assert_eq!(body_row(&mut a, id).await["parent_by_motion"], true);
+        assert_eq!(
+            put_under(&mut a, id, name, Some(shadow)).await,
+            NO,
+            "{name}"
+        );
+    }
+    // Taking it out from under the Board is refused as well.
+    assert_eq!(put_under(&mut a, council, "Council", None).await, NO);
+    assert_eq!(put_under(&mut a, crew, "Crew", Some(board)).await, NO);
+    // Everything else about them can still be edited...
+    assert_eq!(
+        put_under(&mut a, council, "Art council", Some(board)).await,
+        OK
+    );
+    // ...a new body starts with nothing below it...
+    let r = a
+        .post(
+            "/api/bodies",
+            json!({ "name": "Above", "kind": "council", "children": [crew], "id": council }),
+        )
+        .await;
+    assert_eq!(r.status, OK, "{}", r.text);
+    assert_eq!(body_row(&mut a, crew).await["parent_id"], council);
+    // ...and a body that hasn't voted moves freely, under a voted one too.
+    assert_eq!(body_row(&mut a, shadow).await["parent_by_motion"], false);
+    assert_eq!(put_under(&mut a, shadow, "Shadow", Some(crew)).await, OK);
+    assert_eq!(put_under(&mut a, shadow, "Shadow", None).await, OK);
+
+    // Motions: a body can't take what it doesn't rule...
+    for bad in [
+        move_motion(shadow, council, Some(shadow)),
+        // ...a lower body can't slip out from under a higher one, itself or
+        // with one below it...
+        move_motion(crew, crew, None),
+        move_motion(council, council, Some(shadow)),
+        move_motion(council, crew, Some(shadow)),
+        // ...and the usual rules on places hold.
+        move_motion(board, board, Some(crew)),
+        move_motion(board, board, Some(board)),
+        move_motion(board, council, Some(board)),
+        move_motion(board, council, Some(999)),
+        move_motion(board, 999, None),
+        json!({ "body_id": board, "title": "Which?", "kind": "move" }),
+        json!({ "body_id": board, "title": "Quietly", "kind": "move", "target_body_id": council,
+                "new_parent_id": null, "visibility": "body" }),
+    ] {
+        let r = a.post("/api/motions", bad.clone()).await;
+        assert_eq!(r.status, NO, "{bad}: {}", r.text);
+    }
+
+    // The Council places a body below it, still under the Board. It takes
+    // the votes a regulation would (two thirds here).
+    let m = id_of(
+        &sol.post("/api/motions", move_motion(council, crew, Some(board)))
+            .await,
+    );
+    assert_eq!(motion(&mut sol, m).await.unwrap()["threshold_pct"], 67);
+    assert_eq!(body_row(&mut a, crew).await["parent_id"], council);
+    assert_eq!(vote(&mut sol, m, "yes").await, OK);
+    let row = motion(&mut sol, m).await.unwrap();
+    assert_eq!(row["status"], "passed", "{row}");
+    assert_eq!(
+        (
+            row["target_body_id"].as_i64(),
+            row["new_parent_id"].as_i64()
+        ),
+        (Some(crew), Some(board))
+    );
+    assert_eq!(body_row(&mut a, crew).await["parent_id"], board);
+
+    // The Board decides whether the Shadow gets the Crew: not on a no...
+    let m = id_of(
+        &a.post("/api/motions", move_motion(board, crew, Some(shadow)))
+            .await,
+    );
+    assert_eq!(vote(&mut a, m, "no").await, OK);
+    assert_eq!(body_row(&mut a, crew).await["parent_id"], board);
+    // ...and on a yes. Once it has let go, its other open motion about the
+    // Crew can't take effect.
+    let late = id_of(&a.post("/api/motions", move_motion(board, crew, None)).await);
+    let m = id_of(
+        &a.post("/api/motions", move_motion(board, crew, Some(shadow)))
+            .await,
+    );
+    assert_eq!(vote(&mut a, m, "yes").await, OK);
+    assert_eq!(body_row(&mut a, crew).await["parent_id"], shadow);
+    assert_eq!(vote(&mut a, late, "yes").await, OK);
+    let row = motion(&mut a, late).await.unwrap();
+    assert_eq!(row["status"], "failed", "{row}");
+    assert!(
+        row["outcome"]
+            .as_str()
+            .unwrap()
+            .contains("couldn't take effect"),
+        "{row}"
+    );
+    assert_eq!(body_row(&mut a, crew).await["parent_id"], shadow);
+    let hist = jun.get("/api/activity").await.text;
+    assert!(
+        hist.contains("body.moved") && hist.contains("under Shadow"),
+        "{hist}"
+    );
+
+    // A top body that has voted puts itself under another by its own motion.
+    let m = id_of(
+        &a.post("/api/motions", move_motion(board, board, Some(shadow)))
+            .await,
+    );
+    assert_eq!(vote(&mut a, m, "yes").await, OK);
+    assert_eq!(body_row(&mut a, board).await["parent_id"], shadow);
+}
+
+#[tokio::test]
+async fn where_a_vote_would_put_a_body_stays_put_until_the_vote_ends() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let mut sol = invite(&mut a, "member", "Sol", "sol@studio.example").await;
+    let sol_id = me(&mut sol).await["id"].as_i64().unwrap();
+    const OK: StatusCode = StatusCode::OK;
+    const NO: StatusCode = StatusCode::BAD_REQUEST;
+
+    // Hall > Design, and a Shadow outside. None of them has voted, so
+    // governance.manage arranges them freely until the Board is asked to put
+    // its Crew under Design.
+    let board = body_of_one(&mut a, "Board", None, sol_id).await;
+    let crew = body_of_one(&mut a, "Crew", Some(board), sol_id).await;
+    let hall = body_of_one(&mut a, "Hall", None, admin_id).await;
+    let design = body_of_one(&mut a, "Design", Some(hall), admin_id).await;
+    let shadow = body_of_one(&mut a, "Shadow", None, admin_id).await;
+    let draft = id_of(
+        &sol.post(
+            "/api/motions",
+            json!({ "body_id": board, "title": "Move it", "kind": "move",
+                    "target_body_id": crew, "new_parent_id": design }),
+        )
+        .await,
+    );
+    assert_eq!(put_under(&mut a, design, "Design", None).await, OK);
+    assert_eq!(put_under(&mut a, design, "Design", Some(hall)).await, OK);
+    assert_eq!(
+        sol.post(&format!("/api/motions/{draft}/open"), json!({}))
+            .await
+            .status,
+        OK
+    );
+
+    // Slipping the Shadow in above Design, at any level, would hand it the
+    // Crew when the vote passes, though nobody voted for that.
+    assert_eq!(put_under(&mut a, design, "Design", Some(shadow)).await, NO);
+    assert_eq!(put_under(&mut a, design, "Design", None).await, NO);
+    assert_eq!(put_under(&mut a, hall, "Hall", Some(shadow)).await, NO);
+    // Bodies the vote doesn't lead to still move, and so does the rest of
+    // what the form saves.
+    assert_eq!(put_under(&mut a, shadow, "Shadow", Some(hall)).await, OK);
+    assert_eq!(put_under(&mut a, shadow, "Shadow", None).await, OK);
+    assert_eq!(put_under(&mut a, design, "Art", Some(hall)).await, OK);
+
+    // A vote of its own still moves the destination, as it could afterwards.
+    let own = id_of(
+        &a.post("/api/motions", move_motion(hall, hall, Some(shadow)))
+            .await,
+    );
+    assert_eq!(vote(&mut a, own, "yes").await, OK);
+    assert_eq!(body_row(&mut a, hall).await["parent_id"], shadow);
+    assert_eq!(put_under(&mut a, design, "Art", None).await, NO);
+
+    // Once the vote ends without moving anything, they're free again.
+    assert_eq!(vote(&mut sol, draft, "no").await, OK);
+    assert_eq!(put_under(&mut a, design, "Art", None).await, OK);
+    // The same when nobody votes and its days run out.
+    id_of(
+        &sol.post("/api/motions", move_motion(board, crew, Some(design)))
+            .await,
+    );
+    assert_eq!(put_under(&mut a, design, "Art", Some(hall)).await, NO);
+    state
+        .db
+        .call(|c| {
+            c.execute(
+                "UPDATE motions SET closes_at = '2000-01-01T00:00:00Z' WHERE status = 'open'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(put_under(&mut a, design, "Art", Some(hall)).await, OK);
+}
+
+#[tokio::test]
+async fn a_move_needs_the_higher_of_the_bodys_two_majorities() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let top = body_of_one(&mut a, "Top", None, admin_id).await;
+    for (i, (ordinary, regulations)) in [(80, 50), (50, 80)].into_iter().enumerate() {
+        let name = format!("Body {i}");
+        let body = body_of_one(&mut a, &name, None, admin_id).await;
+        let r = a
+            .put(
+                &format!("/api/bodies/{body}"),
+                json!({ "name": name, "kind": "council", "threshold_pct": ordinary,
+                        "reg_threshold_pct": regulations }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let m = id_of(
+            &a.post("/api/motions", move_motion(body, body, Some(top)))
+                .await,
+        );
+        assert_eq!(motion(&mut a, m).await.unwrap()["threshold_pct"], 80);
+    }
+}
+
+#[tokio::test]
+async fn a_moved_body_brings_the_depth_below_it() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut chain = async |prefix: &str, n: usize| {
+        let mut ids: Vec<i64> = vec![];
+        for i in 0..n {
+            let r = a
+                .post(
+                    "/api/bodies",
+                    json!({ "name": format!("{prefix}{i}"), "kind": "council", "parent_id": ids.last() }),
+                )
+                .await;
+            ids.push(id_of(&r));
+        }
+        ids
+    };
+    let top = chain("T", 5).await;
+    let five = chain("F", 5).await;
+    let six = chain("S", 6).await;
+    // At most 10 deep in all: 5 under 5 fits, 6 under 5 doesn't.
+    assert_eq!(
+        put_under(&mut a, six[0], "S0", Some(top[4])).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        put_under(&mut a, five[0], "F0", Some(top[4])).await,
+        StatusCode::OK
+    );
 }

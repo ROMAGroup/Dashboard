@@ -37,8 +37,8 @@ Some positions are seats on a **body**, such as the *Board*. The people holding 
 
 - **Vote** with **Yes**, **No** or **Abstain**. You can change your vote until voting closes. Everyone who can see the motion can see who voted how.
 - **Voting closes** when everyone has voted, or when its days run out. Under each motion it says how many people must vote and how many yes votes it needs to pass.
-- **To propose one**, pick **Propose a motion**. Choose the body and what it does: a plain decision, giving someone a seat, or ending someone's term (that needs two thirds yes). Save it as a draft only you can see, or open voting straight away. Tick **Only the body's members can see it** to keep it inside the body.
-- **When it passes**, a seat change happens by itself. **Decided** lists every past motion and its result.
+- **To propose one**, pick **Propose a motion**. Choose the body and what it does: a plain decision, giving someone a seat, ending someone's term (that needs two thirds yes), or moving a body under another one. Save it as a draft only you can see, or open voting straight away. Tick **Only the body's members can see it** to keep it inside the body.
+- **When it passes**, a seat change or a body's move happens by itself. **Decided** lists every past motion and its result.
 
 If the votes tie, the studio lead's own vote decides. If they didn't vote, a tie fails.
 
