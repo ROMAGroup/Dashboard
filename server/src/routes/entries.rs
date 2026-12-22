@@ -979,7 +979,10 @@ pub async fn update(
                     )));
                 }
             let c = validate(conn, &user, &old.kind, &input)?;
-            if let Some(p) = c.parent_id
+            // Goals from before this check can already be in a circle: those
+            // can still be edited.
+            if c.parent_id != old.parent_id
+                && let Some(p) = c.parent_id
                 && is_under(conn, p, id)?
             {
                 return Err(AppError::bad("This can't be part of something that is part of it."));

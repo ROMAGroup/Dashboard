@@ -23,7 +23,9 @@ export function Timeline() {
     kinds.length ? withLens(`/entries?kind=${kinds.join(",")}${dayParams(from, to)}&sort=${range === "upcoming" ? "date" : "-date"}&limit=1000`) : null,
   );
 
-  const items = (data ?? []).filter((e) => inDays(e, from, to));
+  // The server orders by UTC; days are the viewer's, so order again.
+  const forward = range === "upcoming" ? 1 : -1;
+  const items = (data ?? []).filter((e) => inDays(e, from, to)).sort((a, b) => forward * (entryWhen(a)!.getTime() - entryWhen(b)!.getTime()));
   // Group by month, then day.
   const months: { key: string; label: string; days: { key: string; date: Date; items: Entry[] }[] }[] = [];
   for (const e of items) {

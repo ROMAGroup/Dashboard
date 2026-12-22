@@ -538,6 +538,26 @@ async fn a_goal_cannot_be_part_of_itself() {
 }
 
 #[tokio::test]
+async fn goals_already_in_a_circle_can_be_edited() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let mut a = admin(&router(state.clone())).await;
+    let goal = |parent: Option<i64>, status: &str| json!({ "kind": "goal", "title": "G", "status": status, "parent_id": parent });
+    let one = id_of(&a.post("/api/entries", goal(None, "on_track")).await);
+    let two = id_of(&a.post("/api/entries", goal(Some(one), "on_track")).await);
+    let close = "UPDATE entries SET parent_id = ?1 WHERE id = ?2";
+    state
+        .db
+        .call(move |c| Ok(c.execute(close, [two, one])?))
+        .await
+        .unwrap();
+    let path = format!("/api/entries/{one}");
+    let done = a.put(&path, goal(Some(two), "done")).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.text);
+    let out = a.put(&path, goal(None, "done")).await;
+    assert_eq!(out.status, StatusCode::OK, "{}", out.text);
+}
+
+#[tokio::test]
 async fn concurrent_edits_are_detected() {
     let app = app();
     let mut a = admin(&app).await;
