@@ -2117,6 +2117,70 @@ async fn a_voting_bodys_seats_cant_change_by_moving_positions() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 }
 
+/// A held seat may move while no body involved has voted. A removal drafted
+/// before the move, opened after it, must not end a term on a body that
+/// didn't vote on it.
+#[tokio::test]
+async fn a_drafted_removal_cant_empty_a_seat_that_moved_to_another_body() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut kit = invite(&mut a, "member", "Kit", "kit@studio.example").await;
+    let kit_id = me(&mut kit).await["id"].as_i64().unwrap();
+    let mut bodies = vec![];
+    for name in ["Club", "Council"] {
+        let b = json!({ "name": name, "kind": "committee" });
+        bodies.push(id_of(&a.post("/api/bodies", b).await));
+    }
+    let (club, council) = (bodies[0], bodies[1]);
+    let mut terms = vec![];
+    for (name, key, uid) in [
+        ("Club head", "club-head", jun_id),
+        ("Club seat", "club-seat", kit_id),
+    ] {
+        let seat = json!({ "name": name, "body_id": club });
+        assert_eq!(a.post("/api/positions", seat).await.status, StatusCode::OK);
+        let r = a
+            .post(
+                &format!("/api/positions/{key}/terms"),
+                json!({ "user_id": uid }),
+            )
+            .await;
+        terms.push(id_of(&r));
+    }
+    let m = id_of(
+        &jun.post(
+            "/api/motions",
+            json!({ "body_id": club, "title": "Out", "kind": "remove", "term_id": terms[1] }),
+        )
+        .await,
+    );
+    let r = a
+        .put(
+            "/api/positions/club-seat",
+            json!({ "name": "Club seat", "body_id": council }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    // The council starts voting: from now on only its motions end its terms.
+    let begin = json!({ "body_id": council, "title": "Begin", "kind": "general", "open": true });
+    id_of(&kit.post("/api/motions", begin).await);
+
+    let r = jun.post(&format!("/api/motions/{m}/open"), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    // Jun and only Jun sits on the club now, so this vote decides it.
+    assert_eq!(vote(&mut jun, m, "yes").await, StatusCode::OK);
+    let m = motion(&mut jun, m).await.unwrap();
+    let list = a.get("/api/bodies").await.body;
+    let c = list["bodies"].as_array().unwrap();
+    let c = c.iter().find(|b| b["id"] == council).unwrap();
+    assert_eq!(c["members"], json!([kit_id]), "{m}");
+    assert_eq!(m["status"], "failed", "{m}");
+    let why = m["outcome"].as_str().unwrap();
+    assert!(why.contains("the seat moved to another body"), "{m}");
+}
+
 #[tokio::test]
 async fn only_someone_who_may_propose_there_opens_a_draft() {
     let app = app();
