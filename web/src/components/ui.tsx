@@ -322,7 +322,7 @@ export function MenuItem({
     <button role="menuitem" className="menu-item" onClick={onSelect}>
       {Icon && <Icon size={16} aria-hidden />}
       <span className="menu-item-text">
-        {children}
+        <span>{children}</span>
         {hint && <span className="menu-item-hint">{hint}</span>}
       </span>
     </button>

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ScrollText } from "lucide-react";
-import { diffWords } from "../lib/diff";
+import { diffMarkdown } from "../lib/diffMarkdown";
 import type { Body, Regulation, RegulationVersion } from "../types";
 import { bodyAndBelow } from "./Motions";
 import { Section } from "../components/Page";
@@ -10,19 +10,16 @@ import { Badge, Empty, Skeleton } from "../components/ui";
 const dateFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 const day = (iso: string) => dateFmt.format(new Date(iso));
 
-/** Shows what changed between two texts, word by word. */
+/** Shows what changed between two texts, word by word, with bold as bold. */
 export function Changes({ before, after }: { before: string; after: string }) {
   return (
     <p className="diff">
-      {diffWords(before, after).map((p, i) =>
-        p.kind === "added" ? (
-          <ins key={i}>{p.text}</ins>
-        ) : p.kind === "removed" ? (
-          <del key={i}>{p.text}</del>
-        ) : (
-          <span key={i}>{p.text}</span>
-        ),
-      )}
+      {diffMarkdown(before, after).map((p, i) => {
+        const text = p.strong ? <strong>{p.text}</strong> : p.text;
+        if (p.kind === "added") return <ins key={i}>{text}</ins>;
+        if (p.kind === "removed") return <del key={i}>{text}</del>;
+        return <span key={i}>{text}</span>;
+      })}
     </p>
   );
 }

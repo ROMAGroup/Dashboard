@@ -4,12 +4,20 @@
 // them by name (web/public/guide/<name>.png).
 //
 // Needs: GUIDE_URL (the demo server), GUIDE_EMAIL, GUIDE_PASSWORD.
+// Optional: GUIDE_BROWSER (chromium, firefox or webkit) and GUIDE_OUT (where
+// the pictures go). CI's guide-pictures job uses both to open every page in
+// all three browsers before a merge.
+//
+// Fails when a page crashes or logs an error, or a desktop table is cut off.
 
 import { mkdir } from "node:fs/promises";
-import { chromium, devices } from "playwright";
+import { chromium, devices, firefox, webkit } from "playwright";
 
 const BASE = process.env.GUIDE_URL ?? "http://localhost:8080";
-const OUT = new URL("../public/guide/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+const OUT = process.env.GUIDE_OUT
+  ? `${process.env.GUIDE_OUT.replace(/\/$/, "")}/`
+  : new URL("../public/guide/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+const ENGINE = process.env.GUIDE_BROWSER || "chromium";
 const only = process.argv.slice(2);
 
 const wait = (p) => p.waitForLoadState("networkidle").then(() => p.waitForTimeout(250));
@@ -133,42 +141,87 @@ async function signIn(p) {
   await p.fill("input[type=email]", process.env.GUIDE_EMAIL);
   await p.fill("input[type=password]", process.env.GUIDE_PASSWORD);
   await p.click("button[type=submit]");
-  await p.waitForURL((u) => !u.pathname.startsWith("/sign"), { timeout: 10000 }).catch(() => {});
+  // Signed in only once the form is gone: moving on sooner cancels the
+  // request, and every picture would show the sign-in page.
+  await p.locator("input[type=password]").waitFor({ state: "detached", timeout: 15000 });
   await wait(p);
 }
 
 await mkdir(OUT, { recursive: true });
-// Playwright's own Chromium (CI), else an installed Edge or Chrome (Windows laptops).
-const browser = await chromium
-  .launch()
-  .catch(() => chromium.launch({ channel: "msedge" }))
-  .catch(() => chromium.launch({ channel: "chrome" }));
+/** Playwright's own browser (CI), else, for Chromium, an installed Edge or Chrome (Windows laptops). */
+async function launch() {
+  const engine = { chromium, firefox, webkit }[ENGINE];
+  if (!engine) throw new Error(`GUIDE_BROWSER must be chromium, firefox or webkit, not "${ENGINE}"`);
+  if (engine !== chromium) return engine.launch();
+  return chromium
+    .launch()
+    .catch(() => chromium.launch({ channel: "msedge" }))
+    .catch(() => chromium.launch({ channel: "chrome" }));
+}
+
+/** Tables wider than their box: the last columns are cut off, or only there after scrolling sideways. */
+const cutOff = (p) =>
+  p.evaluate(() =>
+    [...document.querySelectorAll("table")]
+      .map((t) => {
+        const box = t.closest(".table-wrap") ?? t.parentElement;
+        const { paddingLeft, paddingRight } = getComputedStyle(box);
+        return [t, Math.round(t.offsetWidth - (box.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)))];
+      })
+      .filter(([, over]) => over > 1)
+      .map(([t, over]) => `${t.className} is ${over} px too wide`),
+  );
+
+const phoneDevice = { ...devices["iPhone 13"] };
+if (ENGINE === "firefox") delete phoneDevice.isMobile; // Playwright's Firefox can't emulate it.
+
+const browser = await launch();
 const problems = [];
+// To take a picture in WebKit, Playwright adds an empty <style> to the page,
+// and our CSP refuses it out loud: one note per picture that isn't the app's.
+const refusedStyles = [];
+let pictures = 0;
+const onConsole = (url, text) => {
+  if (/401/.test(text)) return;
+  const own = ENGINE === "webkit" && text.startsWith("Refused to apply a stylesheet");
+  (own ? refusedStyles : problems).push(`${url}: ${text}`);
+};
 for (const scheme of ["light"]) {
   for (const phone of [false, true]) {
     const shots = SHOTS.filter((s) => !!s.phone === phone && (!only.length || only.includes(s.name)));
     if (!shots.length) continue;
     const ctx = await browser.newContext({
-      ...(phone ? devices["iPhone 13"] : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }),
+      ...(phone ? phoneDevice : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }),
       colorScheme: scheme,
       reducedMotion: "reduce",
     });
     const p = await ctx.newPage();
-    p.on("console", (m) => m.type() === "error" && !/401/.test(m.text()) && problems.push(`${p.url()}: ${m.text()}`));
+    p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
+    p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));
     await signIn(p);
     for (const s of shots) {
       await s.run(p);
       const path = `${OUT}${s.name}${scheme === "dark" ? ".dark" : ""}.png`;
       const opts = { path, animations: "disabled", caret: "hide" };
       await (s.element ? p.locator(s.element).first().screenshot(opts) : p.screenshot({ ...opts, clip: s.clip }));
+      pictures++;
+      if (!phone) {
+        // The picture's width, then the narrowest that still shows every column.
+        for (const width of [1280, 1101]) {
+          await p.setViewportSize({ width, height: 800 });
+          for (const t of await cutOff(p)) problems.push(`${s.name} at ${width} px: ${t}`);
+        }
+        await p.setViewportSize({ width: 1280, height: 800 });
+      }
       if (s.after) await s.after(p);
-      console.log("wrote", path.replace(OUT, "web/public/guide/"));
+      console.log(`${ENGINE}: wrote`, process.env.GUIDE_OUT ? path : path.replace(OUT, "web/public/guide/"));
     }
     await ctx.close();
   }
 }
 await browser.close();
+if (refusedStyles.length > pictures) problems.push(`${refusedStyles.length} refused stylesheets for ${pictures} pictures; some are the app's:`, ...refusedStyles);
 if (problems.length) {
-  console.error("Console errors while taking screenshots:\n" + problems.join("\n"));
+  console.error(`Problems while taking screenshots in ${ENGINE}:\n` + problems.join("\n"));
   process.exit(1);
 }
