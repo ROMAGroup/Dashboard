@@ -156,7 +156,7 @@ export function ScOverview({ slug }: { slug: string }) {
   );
 }
 
-function Split({ title, rows, label }: { title: string; rows: ScSummary["product"]["versions"]; label: (s: string) => string }) {
+export function Split({ title, rows, label }: { title: string; rows: ScSummary["product"]["versions"]; label: (s: string) => string }) {
   return (
     <Section title={title}>
       {rows.length === 0 ? (
@@ -174,7 +174,7 @@ function Split({ title, rows, label }: { title: string; rows: ScSummary["product
             <tbody>
               {rows.map((r) => (
                 <tr key={r.name}>
-                  <td className="num">{label(r.name)}</td>
+                  <td>{label(r.name)}</td>
                   <td className="num">{r.instances}</td>
                   <td className="num">{r.servers}</td>
                 </tr>

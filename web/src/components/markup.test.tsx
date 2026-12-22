@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Changes } from "../pages/Regulations";
+import { Split } from "../pages/SourceControl";
 import { Dot, MenuItem } from "./ui";
 
 describe("markup", () => {
@@ -12,6 +13,12 @@ describe("markup", () => {
       </MenuItem>,
     );
     expect(html).toMatch(/<span class="menu-item-text"><span><span class="dot"[^>]*><\/span> Engine<\/span><span class="menu-item-hint">/);
+  });
+  it.each(["Versions", "Operating systems"])("lines up every %s heading with its cells", (title) => {
+    const html = renderToStaticMarkup(<Split title={title} rows={[{ name: "0.4.0", instances: 3, servers: 1 }]} label={(v) => v} />);
+    const right = (tag: string) => [...html.matchAll(new RegExp(`<${tag}(?: class="([^"]*)")?>`, "g"))].map((m) => /\bnum\b/.test(m[1] ?? ""));
+    expect(right("td")).toHaveLength(3);
+    expect(right("th")).toEqual(right("td"));
   });
   it("shows a changed bold word as bold, removed then added", () => {
     const html = renderToStaticMarkup(<Changes before="at most **45 hours**." after="at most **40 hours**." />);

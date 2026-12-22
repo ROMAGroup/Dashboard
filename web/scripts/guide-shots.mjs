@@ -163,7 +163,11 @@ async function launch() {
 const cutOff = (p) =>
   p.evaluate(() =>
     [...document.querySelectorAll("table")]
-      .map((t) => [t, t.offsetWidth - (t.closest(".table-wrap") ?? t.parentElement).clientWidth])
+      .map((t) => {
+        const box = t.closest(".table-wrap") ?? t.parentElement;
+        const { paddingLeft, paddingRight } = getComputedStyle(box);
+        return [t, Math.round(t.offsetWidth - (box.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)))];
+      })
       .filter(([, over]) => over > 1)
       .map(([t, over]) => `${t.className} is ${over} px too wide`),
   );

@@ -32,6 +32,7 @@ describe("diffMarkdown", () => {
       "**a\n\nb**",
       "**a\r\n\r\nb**",
       "``a `**b**`",
+      "`a **b** c`",
       "**a:**b",
       "x**(a)** b",
       "**open",
@@ -44,6 +45,10 @@ describe("diffMarkdown", () => {
   });
   it("never hides a change to a link's address", () => {
     expect(diff("[rules](https://a.example)", "[rules](https://b.example)")).toBe("[rules](https://[-a][+b].example)");
+  });
+  it("ends a code span at a blank line, whatever the line ending", () => {
+    expect(diff("`a\n\nb **c** d`", "`a\n\nb **c** d`")).toBe("`a\n\nb <b>c</b> d`");
+    expect(diff("`a\r\n\r\nb **c** d`", "`a\r\n\r\nb **c** d`")).toBe("`a\r\n\r\nb <b>c</b> d`");
   });
   it("shows a mark that moved, whatever it touches", () => {
     for (const [a, b] of [
