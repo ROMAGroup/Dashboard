@@ -72,6 +72,8 @@ pub struct BenchData {
 pub struct RunData {
     pub id: i64,
     pub check: String,
+    /// Which CI run sent it: provider and run id. Attempts count within one.
+    pub ci_run: String,
     pub attempt: u32,
     /// `success`, `failure` or `cancelled`.
     pub conclusion: String,
@@ -319,20 +321,39 @@ fn counts(policy: &Policy, r: &RunData) -> bool {
     r.verified || !policy.require_verified
 }
 
-/// Latest attempt of each check on a commit, plus whether an earlier attempt
-/// failed (a pass on retry).
+/// The report that speaks for one check on one commit. Within a CI run the
+/// latest attempt wins, whatever order they arrive in. Attempts start at 1
+/// again in every run (a nightly run of the same commit, say), so between
+/// runs the report that arrived last wins. A cancelled attempt says nothing
+/// about the code: it speaks only when there is nothing else.
+pub fn deciding_run<'a>(runs: impl Iterator<Item = &'a RunData>) -> Option<&'a RunData> {
+    let finished = |r: &RunData| r.conclusion != "cancelled";
+    let mut latest: HashMap<&str, &RunData> = HashMap::new();
+    for r in runs {
+        let e = latest.entry(r.ci_run.as_str()).or_insert(r);
+        let key = |r: &RunData| (finished(r), r.attempt, r.received_at, r.id);
+        if key(r) > key(e) {
+            *e = r;
+        }
+    }
+    latest
+        .into_values()
+        .max_by_key(|r| (finished(r), r.received_at, r.id))
+}
+
+/// The deciding report of each check on a commit, plus whether the check also
+/// failed on that commit (a pass on retry).
 fn latest_runs<'a>(policy: &Policy, c: &'a CommitData) -> HashMap<&'a str, (&'a RunData, bool)> {
     let mut by: HashMap<&str, Vec<&RunData>> = HashMap::new();
     for r in c.runs.iter().filter(|r| counts(policy, r)) {
         by.entry(r.check.as_str()).or_default().push(r);
     }
     by.into_iter()
-        .map(|(k, mut v)| {
-            v.sort_by_key(|r| (r.attempt, r.received_at, r.id));
-            let latest = *v.last().unwrap();
+        .filter_map(|(k, v)| {
+            let latest = deciding_run(v.iter().copied())?;
             let retried =
                 latest.conclusion == "success" && v.iter().any(|r| r.conclusion == "failure");
-            (k, (latest, retried))
+            Some((k, (latest, retried)))
         })
         .collect()
 }
@@ -751,7 +772,11 @@ fn judge_run(
         add(
             "passed_on_retry",
             policy.flaky,
-            format!("{name} failed and then passed on attempt {}.", run.attempt),
+            if run.attempt > 1 {
+                format!("{name} failed and then passed on attempt {}.", run.attempt)
+            } else {
+                format!("{name} failed and then passed in another run.")
+            },
         );
     }
     if run.tests_flaky > 0 {
@@ -1110,6 +1135,7 @@ mod tests {
         RunData {
             id,
             check: check.into(),
+            ci_run: "ci/100".into(),
             attempt: 1,
             conclusion: conclusion.into(),
             verified: true,
@@ -1211,6 +1237,91 @@ mod tests {
         first.received_at = t(50);
         let c = vec![commit("a", 0, vec![second, first])];
         assert_eq!(evaluate_branch(&p, &c, t(100)).status, Status::Passing);
+    }
+
+    /// Reports of `test` on one commit, in the order they arrive:
+    /// (CI run, attempt, conclusion).
+    fn after(steps: &[(&str, u32, &str)]) -> Evaluation {
+        let runs = steps
+            .iter()
+            .zip(1..)
+            .map(|((ci_run, attempt, conclusion), n)| RunData {
+                ci_run: ci_run.to_string(),
+                attempt: *attempt,
+                ..run(n, "test", conclusion, 5 * n)
+            })
+            .chain([run(99, "build", "success", 1)])
+            .collect();
+        evaluate_branch(&Policy::default(), &[commit("a", 0, runs)], t(100))
+    }
+
+    #[test]
+    fn a_new_run_counts_even_when_an_older_one_had_more_attempts() {
+        // The push run was re-run and passed; tonight's run of the same
+        // commit fails.
+        let e = after(&[
+            ("100", 1, "failure"),
+            ("100", 2, "success"),
+            ("200", 1, "failure"),
+        ]);
+        assert_eq!((e.status, e.build), (Status::Failing, Status::Failing));
+        // And the other way round.
+        let e = after(&[
+            ("100", 1, "failure"),
+            ("100", 2, "failure"),
+            ("200", 1, "success"),
+        ]);
+        assert_eq!((e.status, e.build), (Status::Unstable, Status::Passing));
+        assert_eq!(
+            e.reasons[0].message,
+            "test failed and then passed in another run."
+        );
+        // Within a run the attempt still decides, not the arrival.
+        let e = after(&[
+            ("200", 1, "success"),
+            ("100", 2, "success"),
+            ("100", 1, "failure"),
+        ]);
+        assert_eq!(e.status, Status::Unstable);
+        assert_eq!(
+            e.reasons[0].message,
+            "test failed and then passed on attempt 2."
+        );
+    }
+
+    #[test]
+    fn between_runs_arrival_decides_and_the_id_breaks_a_tie() {
+        let report = |id, ci_run: &str, conclusion, at| RunData {
+            ci_run: ci_run.into(),
+            ..run(id, "test", conclusion, at)
+        };
+        let late = [
+            report(1, "200", "failure", 20),
+            report(2, "100", "success", 10),
+        ];
+        let tied = [
+            report(1, "100", "success", 10),
+            report(2, "200", "failure", 10),
+        ];
+        // Many times: the runs sit in a map with no fixed order.
+        for _ in 0..50 {
+            assert_eq!(deciding_run(late.iter()).unwrap().id, 1);
+            assert_eq!(deciding_run(tied.iter()).unwrap().id, 2);
+        }
+    }
+
+    #[test]
+    fn a_cancelled_attempt_never_hides_a_result() {
+        let e = after(&[("100", 1, "failure"), ("100", 2, "cancelled")]);
+        assert_eq!((e.status, e.build), (Status::Failing, Status::Failing));
+        let e = after(&[("100", 1, "failure"), ("200", 1, "cancelled")]);
+        assert_eq!((e.status, e.build), (Status::Failing, Status::Failing));
+        let e = after(&[("100", 1, "success"), ("100", 2, "cancelled")]);
+        assert_eq!(e.status, Status::Passing);
+        assert!(e.reasons.is_empty(), "{:?}", e.reasons);
+        // Nothing but cancelled attempts is still no result.
+        let e = after(&[("100", 1, "cancelled"), ("200", 1, "cancelled")]);
+        assert!(e.reasons.iter().any(|r| r.code == "check_not_reported"));
     }
 
     #[test]

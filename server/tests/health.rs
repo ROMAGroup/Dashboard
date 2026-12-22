@@ -329,6 +329,51 @@ async fn an_older_commit_reported_late_never_overwrites_a_newer_one() {
     assert_eq!(h.body["suites"][0]["name"], "physics");
 }
 
+/// Attempts count from 1 again in every CI run, so a nightly run's first
+/// attempt must not lose to the second attempt of this morning's push run.
+#[tokio::test]
+async fn a_nightly_failure_shows_after_a_rerun_passed() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let cookie = admin(&app).await;
+    let token = setup_project(&app, &cookie, "engine", "public").await;
+    let send_run = async |sha: &str, run: &str, attempt: u32, failed: u64, lines: f64, at: &str| {
+        let mut r = report("engine", sha, run, failed, at);
+        r["run"]["attempt"] = json!(attempt);
+        r["coverage"]["lines"] = json!(lines);
+        let r = ingest(&app, &token, &r).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        r.body["status"].as_str().unwrap().to_string()
+    };
+    let day = "2026-12-01T10:00:00Z";
+    assert_eq!(send_run(&sha('a'), "100", 1, 2, 80.0, day).await, "failing");
+    assert_eq!(
+        send_run(&sha('a'), "100", 2, 0, 80.0, day).await,
+        "unstable"
+    );
+    assert_eq!(send_run(&sha('a'), "200", 1, 3, 50.0, day).await, "failing");
+
+    let s = send(&app, "GET", "/v1/projects/engine/status", &[], None).await;
+    assert_eq!(s.body["status"], "failing", "{}", s.text);
+    assert_eq!(s.body["healthy"], false);
+    assert_eq!(s.body["build"], "failing");
+
+    // The next commit is compared with the nightly run's coverage, not with
+    // the morning's 80%, and the trend shows the nightly run too.
+    send_run(&sha('b'), "300", 1, 0, 51.0, "2026-12-02T10:00:00Z").await;
+    let h = send(&app, "GET", "/v1/projects/engine/history", &[], None).await;
+    let kinds: Vec<&str> = h.body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"recovered"), "{kinds:?}");
+    assert!(!kinds.contains(&"coverage_change"), "{kinds:?}");
+    let points = &h.body["trends"][0]["points"];
+    assert_eq!(points[0]["failed"], 3, "{points}");
+    assert_eq!(points[0]["coverage"], 50.0, "{points}");
+}
+
 #[tokio::test]
 async fn private_projects_stay_private() {
     let app = router(AppState::new(Config::for_tests()).unwrap());
