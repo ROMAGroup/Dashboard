@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::{AppError, AppResult};
 
@@ -53,9 +53,17 @@ impl Db {
             if *version > current {
                 let tx = conn.transaction()?;
                 tx.execute_batch(sql)?;
-                if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+                let dangling = tx
+                    .query_row("PRAGMA foreign_key_check", [], |r| {
+                        let row: Option<i64> = r.get(1)?;
+                        Ok((r.get::<_, String>(0)?, row, r.get::<_, String>(2)?))
+                    })
+                    .optional()?;
+                if let Some((table, row, parent)) = dangling {
+                    // The row may be older than the migration, so name it.
+                    let row = row.map_or("?".into(), |r| r.to_string());
                     return Err(AppError::internal(format!(
-                        "migration {version} would leave rows pointing at nothing"
+                        "migration {version} was not applied: row {row} of {table} points at a missing row of {parent}"
                     )));
                 }
                 tx.pragma_update(None, "user_version", version)?;

@@ -3335,6 +3335,83 @@ async fn nobody_gains_or_ends_rule_over_a_voted_body_without_a_motion() {
 }
 
 #[tokio::test]
+async fn where_a_vote_would_put_a_body_stays_put_until_the_vote_ends() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let mut sol = invite(&mut a, "member", "Sol", "sol@studio.example").await;
+    let sol_id = me(&mut sol).await["id"].as_i64().unwrap();
+    const OK: StatusCode = StatusCode::OK;
+    const NO: StatusCode = StatusCode::BAD_REQUEST;
+
+    // Hall > Design, and a Shadow outside. None of them has voted, so
+    // governance.manage arranges them freely until the Board is asked to put
+    // its Crew under Design.
+    let board = body_of_one(&mut a, "Board", None, sol_id).await;
+    let crew = body_of_one(&mut a, "Crew", Some(board), sol_id).await;
+    let hall = body_of_one(&mut a, "Hall", None, admin_id).await;
+    let design = body_of_one(&mut a, "Design", Some(hall), admin_id).await;
+    let shadow = body_of_one(&mut a, "Shadow", None, admin_id).await;
+    let draft = id_of(
+        &sol.post(
+            "/api/motions",
+            json!({ "body_id": board, "title": "Move it", "kind": "move",
+                    "target_body_id": crew, "new_parent_id": design }),
+        )
+        .await,
+    );
+    assert_eq!(put_under(&mut a, design, "Design", None).await, OK);
+    assert_eq!(put_under(&mut a, design, "Design", Some(hall)).await, OK);
+    assert_eq!(
+        sol.post(&format!("/api/motions/{draft}/open"), json!({}))
+            .await
+            .status,
+        OK
+    );
+
+    // Slipping the Shadow in above Design, at any level, would hand it the
+    // Crew when the vote passes, though nobody voted for that.
+    assert_eq!(put_under(&mut a, design, "Design", Some(shadow)).await, NO);
+    assert_eq!(put_under(&mut a, design, "Design", None).await, NO);
+    assert_eq!(put_under(&mut a, hall, "Hall", Some(shadow)).await, NO);
+    // Bodies the vote doesn't lead to still move, and so does the rest of
+    // what the form saves.
+    assert_eq!(put_under(&mut a, shadow, "Shadow", Some(hall)).await, OK);
+    assert_eq!(put_under(&mut a, shadow, "Shadow", None).await, OK);
+    assert_eq!(put_under(&mut a, design, "Art", Some(hall)).await, OK);
+
+    // Once the vote ends without moving anything, they're free again.
+    assert_eq!(vote(&mut sol, draft, "no").await, OK);
+    assert_eq!(put_under(&mut a, hall, "Hall", Some(shadow)).await, OK);
+    assert_eq!(put_under(&mut a, hall, "Hall", None).await, OK);
+}
+
+#[tokio::test]
+async fn a_move_needs_the_higher_of_the_bodys_two_majorities() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    let top = body_of_one(&mut a, "Top", None, admin_id).await;
+    for (i, (ordinary, regulations)) in [(80, 50), (50, 80)].into_iter().enumerate() {
+        let name = format!("Body {i}");
+        let body = body_of_one(&mut a, &name, None, admin_id).await;
+        let r = a
+            .put(
+                &format!("/api/bodies/{body}"),
+                json!({ "name": name, "kind": "council", "threshold_pct": ordinary,
+                        "reg_threshold_pct": regulations }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let m = id_of(
+            &a.post("/api/motions", move_motion(body, body, Some(top)))
+                .await,
+        );
+        assert_eq!(motion(&mut a, m).await.unwrap()["threshold_pct"], 80);
+    }
+}
+
+#[tokio::test]
 async fn a_moved_body_brings_the_depth_below_it() {
     let app = app();
     let mut a = admin(&app).await;

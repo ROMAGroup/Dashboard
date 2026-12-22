@@ -120,7 +120,9 @@ not a record visibility and stays text.
   once a body has opened a motion, the chain above it changes only by
   motion: `motions::ensure_direct_move` refuses a direct move of it or of
   any body above it, in or out. A `move` motion does it instead
-  (`target_body_id`, `new_parent_id`; null is the top).
+  (`target_body_id`, `new_parent_id`; null is the top). While one is
+  open, its destination and the bodies above that can't be moved
+  directly either, so nobody the voters weren't asked about ends up above.
   `motions::check_move`, run when it is proposed and again when it takes
   effect, lets a body move itself or a body below it, but not out from
   under a body above the one voting. It needs the higher of the body's

@@ -20,4 +20,12 @@ describe("where a motion may move a body", () => {
     expect(placesFor(2, 2, bodies).top).toBe(false);
     expect(under(3, 3)).toEqual([]);
   });
+  it("leaves out places where what comes along would nest too deep", () => {
+    // 1 > ... > 8, and 11 > 12 on its own: 8 levels + 2 fit in 10, 9 don't.
+    const line = (n: number) => Array.from({ length: n }, (_, i) => body(i + 1, i || null));
+    const pair = [body(11, null), body(12, 11)];
+    expect(placesFor(11, 11, [...line(8), ...pair]).under.at(-1)?.id).toBe(8);
+    expect(placesFor(11, 11, [...line(9), ...pair]).under.at(-1)?.id).toBe(8);
+    expect(placesFor(11, 12, [...line(9), ...pair]).under.at(-1)?.id).toBe(9);
+  });
 });

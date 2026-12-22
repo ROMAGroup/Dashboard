@@ -40,16 +40,22 @@ export function bodyAndBelow(id: number, bodies: Body[]) {
   return bodies.filter((b) => b.id === id || bodiesAbove(b.id, bodies).includes(id)).map((b) => b.id);
 }
 
+/** How deep bodies may nest; the server's `MAX_DEPTH`. */
+const MAX_DEPTH = 10;
+
 /** Where a motion of `by` may put `target`: under one of these, or at the
- *  top. It can't go under itself, stay where it is, or leave a body above
- *  `by`; the server checks the same (`check_move`). */
+ *  top. It can't go under itself, stay where it is, leave a body above `by`,
+ *  or nest what comes along too deep; the server checks the same
+ *  (`check_move`). */
 export function placesFor(by: number, target: number, bodies: Body[]) {
   const current = bodies.find((b) => b.id === target)?.parent_id ?? null;
   const keep = bodiesAbove(by, bodies);
   const own = bodyAndBelow(target, bodies);
+  const levels = (id: number) => bodiesAbove(id, bodies).length + 1;
+  const height = Math.max(0, ...own.map(levels)) - levels(target) + 1;
   return {
     top: keep.length === 0 && current !== null,
-    under: bodies.filter((b) => b.id !== current && !own.includes(b.id) && keep.every((k) => k === b.id || bodiesAbove(b.id, bodies).includes(k))),
+    under: bodies.filter((b) => b.id !== current && !own.includes(b.id) && levels(b.id) + height <= MAX_DEPTH && keep.every((k) => k === b.id || bodiesAbove(b.id, bodies).includes(k))),
   };
 }
 

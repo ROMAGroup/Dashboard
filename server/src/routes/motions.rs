@@ -286,9 +286,26 @@ fn voted_at_or_below(conn: &Connection, id: i64) -> AppResult<Option<i64>> {
 /// A higher body can change a lower one's regulations, so nobody may put a
 /// body that has voted under another, or take it out, without a motion.
 /// Moving a body carries everything below it along, so the bodies below
-/// count too.
+/// count too. While a vote to put a body somewhere is open, that place stays
+/// put as well: whatever went above it would end up above the body being
+/// moved, which its voters were never asked about.
 fn ensure_direct_move(conn: &Connection, id: i64) -> AppResult<()> {
     let Some(voted) = voted_at_or_below(conn, id)? else {
+        let open_to: Vec<i64> = conn
+            .prepare(
+                "SELECT new_parent_id FROM motions
+                 WHERE kind = 'move' AND status = 'open' AND new_parent_id IS NOT NULL",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for to in open_to {
+            if at_or_above(conn, id, to)? {
+                let name = body_name(conn, to)?;
+                return Err(AppError::bad(format!(
+                    "A vote on putting a body under {name} is open, so {name} and the bodies above it stay where they are until it ends."
+                )));
+            }
+        }
         return Ok(());
     };
     let name = body_name(conn, voted)?;
