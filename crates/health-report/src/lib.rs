@@ -370,7 +370,8 @@ impl Report {
             if s.tests > limits::MAX_TESTS {
                 return Err(format!("suite {:?} has too many tests", s.name));
             }
-            if s.passed + s.failed + s.skipped != s.tests {
+            let counted = s.passed.checked_add(s.failed);
+            if counted.and_then(|n| n.checked_add(s.skipped)) != Some(s.tests) {
                 return Err(format!(
                     "suite {:?}: passed + failed + skipped must equal tests",
                     s.name
