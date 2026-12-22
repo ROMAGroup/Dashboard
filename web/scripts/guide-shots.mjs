@@ -172,6 +172,15 @@ if (ENGINE === "firefox") delete phoneDevice.isMobile; // Playwright's Firefox c
 
 const browser = await launch();
 const problems = [];
+// To take a picture in WebKit, Playwright adds an empty <style> to the page,
+// and our CSP refuses it out loud: one note per picture that isn't the app's.
+const refusedStyles = [];
+let pictures = 0;
+const onConsole = (url, text) => {
+  if (/401/.test(text)) return;
+  const own = ENGINE === "webkit" && text.startsWith("Refused to apply a stylesheet");
+  (own ? refusedStyles : problems).push(`${url}: ${text}`);
+};
 for (const scheme of ["light"]) {
   for (const phone of [false, true]) {
     const shots = SHOTS.filter((s) => !!s.phone === phone && (!only.length || only.includes(s.name)));
@@ -182,13 +191,14 @@ for (const scheme of ["light"]) {
       reducedMotion: "reduce",
     });
     const p = await ctx.newPage();
-    p.on("console", (m) => m.type() === "error" && !/401/.test(m.text()) && problems.push(`${p.url()}: ${m.text()}`));
+    p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
     await signIn(p);
     for (const s of shots) {
       await s.run(p);
       const path = `${OUT}${s.name}${scheme === "dark" ? ".dark" : ""}.png`;
       const opts = { path, animations: "disabled", caret: "hide" };
       await (s.element ? p.locator(s.element).first().screenshot(opts) : p.screenshot({ ...opts, clip: s.clip }));
+      pictures++;
       if (!phone) {
         // The picture's width, then the narrowest that still shows every column.
         for (const width of [1280, 1101]) {
@@ -204,6 +214,7 @@ for (const scheme of ["light"]) {
   }
 }
 await browser.close();
+if (refusedStyles.length > pictures) problems.push(`${refusedStyles.length} refused stylesheets for ${pictures} pictures; some are the app's:`, ...refusedStyles);
 if (problems.length) {
   console.error(`Problems while taking screenshots in ${ENGINE}:\n` + problems.join("\n"));
   process.exit(1);
