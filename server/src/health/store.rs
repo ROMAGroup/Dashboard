@@ -825,7 +825,7 @@ fn fmt_duration(ms: f64) -> String {
 }
 
 /// Records flaky tests (reported by the runner, or failing in an earlier
-/// attempt of the same check on the same commit and passing now) and marks
+/// report of the same check on the same commit and passing now) and marks
 /// tests fixed once they stay clean for 10 runs of their check.
 fn track_flaky(
     conn: &Connection,
@@ -841,9 +841,13 @@ fn track_flaky(
         .iter()
         .flat_map(|s| s.flaky.iter().map(move |t| format!("{} › {t}", s.name)))
         .collect();
-    if report.conclusion == health_report::Conclusion::Success && report.run.attempt > 1 {
+    if report.conclusion == health_report::Conclusion::Success {
+        // Failures since the check last passed on this commit: the ones
+        // before that pass were counted when it arrived.
         let mut stmt = conn.prepare(
-            "SELECT report FROM runs WHERE commit_id = ?1 AND check_name = ?2 AND id <> ?3 AND conclusion = 'failure'",
+            "SELECT report FROM runs WHERE commit_id = ?1 AND check_name = ?2 AND conclusion = 'failure'
+             AND id > COALESCE((SELECT MAX(id) FROM runs WHERE commit_id = ?1 AND check_name = ?2
+                                AND id <> ?3 AND conclusion = 'success'), 0)",
         )?;
         let earlier: Vec<String> = stmt
             .query_map(params![commit_id, report.check, run_id], |r| r.get(0))?
