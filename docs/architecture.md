@@ -84,8 +84,9 @@ not a record visibility and stays text.
   shares or days to vote. Appointing the studio lead, who has the casting
   vote on any body they join, or moving that seat to another body, needs it
   for every body (`ensure_can_choose_lead`). A motion fills or
-  empties a seat only while the seat is still on the body that voted. A reset link opens the account, so it needs the same
-  for each body the target sits on, and the target's role and seats
+  empties a seat only while the seat is still on the body that voted. A
+  reset link opens the account, so it needs the same for each body the
+  target sits on, and the target's role and seats
   (`users::ensure_can_enter`, checked when the link is made and again when
   it is used, against its maker's role then). Anyone may step down from
   their own seat. Nobody can be locked out by this: the last active admin

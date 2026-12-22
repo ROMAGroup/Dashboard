@@ -2181,6 +2181,45 @@ async fn a_drafted_removal_cant_empty_a_seat_that_moved_to_another_body() {
     assert!(why.contains("the seat moved to another body"), "{m}");
 }
 
+/// The same when the seat was taken off every body: a seat on no body isn't
+/// the old body's to empty either.
+#[tokio::test]
+async fn a_drafted_removal_cant_empty_a_seat_that_left_every_body() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut kit = invite(&mut a, "member", "Kit", "kit@studio.example").await;
+    let kit_id = me(&mut kit).await["id"].as_i64().unwrap();
+    let club = json!({ "name": "Club", "kind": "committee" });
+    let club = id_of(&a.post("/api/bodies", club).await);
+    let mut term = 0;
+    for (name, key, uid) in [
+        ("Club head", "club-head", jun_id),
+        ("Club seat", "club-seat", kit_id),
+    ] {
+        let seat = json!({ "name": name, "body_id": club });
+        assert_eq!(a.post("/api/positions", seat).await.status, StatusCode::OK);
+        let url = format!("/api/positions/{key}/terms");
+        term = id_of(&a.post(&url, json!({ "user_id": uid })).await);
+    }
+    let out = json!({ "body_id": club, "title": "Out", "kind": "remove", "term_id": term });
+    let m = id_of(&jun.post("/api/motions", out).await);
+    let off = json!({ "name": "Club seat", "body_id": null });
+    let r = a.put("/api/positions/club-seat", off).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+    let r = jun.post(&format!("/api/motions/{m}/open"), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(vote(&mut jun, m, "yes").await, StatusCode::OK);
+    let m = motion(&mut jun, m).await.unwrap();
+    assert_eq!(m["status"], "failed", "{m}");
+    let list = a.get("/api/positions").await.body;
+    let seats = list["positions"].as_array().unwrap();
+    let seat = seats.iter().find(|p| p["key"] == "club-seat").unwrap();
+    assert_eq!(seat["holders"][0]["user_id"], kit_id, "{seat}");
+}
+
 #[tokio::test]
 async fn only_someone_who_may_propose_there_opens_a_draft() {
     let app = app();
