@@ -118,6 +118,7 @@ fn run_from_row(r: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         data: RunData {
             id: r.get(0)?,
             check: r.get(2)?,
+            ci_run: r.get(21)?,
             attempt: r.get(3)?,
             conclusion: r.get(4)?,
             verified: r.get(5)?,
@@ -146,7 +147,7 @@ fn run_from_row(r: &rusqlite::Row) -> rusqlite::Result<RunRow> {
     })
 }
 
-const RUN_COLS: &str = "r.id, r.commit_id, r.check_name, r.run_attempt, r.conclusion, r.verified, r.received_at, r.duration_ms, r.tests_total, r.tests_passed, r.tests_failed, r.tests_skipped, r.tests_flaky, r.coverage_lines, r.coverage_branches, r.warnings, r.sec_critical, r.sec_high, r.sec_medium, r.sec_low, r.errors";
+const RUN_COLS: &str = "r.id, r.commit_id, r.check_name, r.run_attempt, r.conclusion, r.verified, r.received_at, r.duration_ms, r.tests_total, r.tests_passed, r.tests_failed, r.tests_skipped, r.tests_flaky, r.coverage_lines, r.coverage_branches, r.warnings, r.sec_critical, r.sec_high, r.sec_medium, r.sec_low, r.errors, r.provider || '/' || r.run_id";
 
 /// The newest `limit` commits with reports on `branch`, newest first, each
 /// with every run on that branch.
@@ -683,10 +684,11 @@ fn metric_events(commits: &[CommitData], policy: &Policy, report: &Report, event
         .iter()
         .skip(1)
         .filter_map(|c| {
-            c.runs
-                .iter()
-                .filter(|r| r.check == check && r.conclusion != "cancelled")
-                .max_by_key(|r| (r.attempt, r.received_at))
+            engine::deciding_run(
+                c.runs
+                    .iter()
+                    .filter(|r| r.check == check && r.conclusion != "cancelled"),
+            )
         })
         .take(6)
         .collect();
@@ -823,7 +825,7 @@ fn fmt_duration(ms: f64) -> String {
 }
 
 /// Records flaky tests (reported by the runner, or failing in an earlier
-/// attempt of the same check on the same commit and passing now) and marks
+/// report of the same check on the same commit and passing now) and marks
 /// tests fixed once they stay clean for 10 runs of their check.
 fn track_flaky(
     conn: &Connection,
@@ -839,9 +841,13 @@ fn track_flaky(
         .iter()
         .flat_map(|s| s.flaky.iter().map(move |t| format!("{} › {t}", s.name)))
         .collect();
-    if report.conclusion == health_report::Conclusion::Success && report.run.attempt > 1 {
+    if report.conclusion == health_report::Conclusion::Success {
+        // Failures since the check last passed on this commit: the ones
+        // before that pass were counted when it arrived.
         let mut stmt = conn.prepare(
-            "SELECT report FROM runs WHERE commit_id = ?1 AND check_name = ?2 AND id <> ?3 AND conclusion = 'failure'",
+            "SELECT report FROM runs WHERE commit_id = ?1 AND check_name = ?2 AND conclusion = 'failure'
+             AND id > COALESCE((SELECT MAX(id) FROM runs WHERE commit_id = ?1 AND check_name = ?2
+                                AND id <> ?3 AND conclusion = 'success'), 0)",
         )?;
         let earlier: Vec<String> = stmt
             .query_map(params![commit_id, report.check, run_id], |r| r.get(0))?

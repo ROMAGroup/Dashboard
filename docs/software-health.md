@@ -79,7 +79,10 @@ token can send them. Set `"require_verified": true` in the policy to ignore them
   "Newest" is by commit time (clamped to when the Dashboard received it), not
   by arrival, so a slow workflow for an older commit never overwrites a newer
   commit's status.
-- Per check, the latest attempt wins. A pass on a retry counts as flaky.
+- Per check, the latest attempt of a CI run wins. When several CI runs report
+  the same check on one commit (a push and a nightly run, say), the report that
+  arrived last wins. A cancelled attempt never replaces a result. A pass on a
+  retry, or in another run after a failure, counts as flaky.
 - Records are immutable. The same run and attempt sent twice with the same
   content is a no-op; with different content it's refused (409).
 
