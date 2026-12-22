@@ -7,6 +7,7 @@ import type { Body, Permission, Regulation, PermissionDef, PositionDef, RoleDef,
 import { BodiesSection, MotionsSection } from "./Motions";
 import { RegulationsSection } from "./Regulations";
 import { PageHeader, Section } from "../components/Page";
+import { PermissionPicker, canPassOn } from "../components/PermissionPicker";
 import { Avatar, Badge, Button, ConfirmButton, Empty, ErrorNote, Field, Skeleton, toast } from "../components/ui";
 
 /** Terms ending within this many days are flagged. */
@@ -59,7 +60,7 @@ export function Governance() {
         ) : (
           <ul className="role-list">
             {active.map((p) => (
-              <PositionItem key={p.key} p={p} perms={perms} bodies={bodies} />
+              <PositionItem key={p.key} p={p} positions={positions} perms={perms} bodies={bodies} />
             ))}
           </ul>
         )}
@@ -68,7 +69,7 @@ export function Governance() {
         <Section title="Archived">
           <ul className="role-list">
             {archived.map((p) => (
-              <PositionItem key={p.key} p={p} perms={perms} bodies={bodies} />
+              <PositionItem key={p.key} p={p} positions={positions} perms={perms} bodies={bodies} />
             ))}
           </ul>
         </Section>
@@ -81,7 +82,7 @@ function permLabels(keys: Permission[], perms: PermissionDef[]) {
   return keys.map((k) => perms.find((x) => x.key === k)?.label ?? k).join(" · ");
 }
 
-function PositionItem({ p, perms, bodies }: { p: PositionDef; perms: PermissionDef[]; bodies: Body[] }) {
+function PositionItem({ p, positions, perms, bodies }: { p: PositionDef; positions: PositionDef[]; perms: PermissionDef[]; bodies: Body[] }) {
   const { me, can, users, userName } = useApp();
   const [editing, setEditing] = useState(false);
   const [appointing, setAppointing] = useState(false);
@@ -89,7 +90,11 @@ function PositionItem({ p, perms, bodies }: { p: PositionDef; perms: PermissionD
   // Acting on a position needs every permission it grants (the server checks too).
   const within = p.permissions.every((k) => can(k));
   const manage = can("governance.manage") && within;
-  const appoint = can("governance.appoint") && within && !p.archived;
+  const canEnd = can("governance.appoint") && within && !p.archived;
+  // Saving or filling it hands those permissions on, which only a role's
+  // can be. A seat on a body also brings a say in who gets its other seats.
+  const passable = (x: PositionDef) => x.permissions.every((k) => canPassOn(me, k));
+  const appoint = can("governance.appoint") && !p.archived && passable(p) && positions.every((x) => p.body_id === null || x.body_id !== p.body_id || passable(x));
   const full = p.holders.length >= p.seats;
   const body = bodies.find((b) => b.id === p.body_id);
   if (editing) {
@@ -110,7 +115,7 @@ function PositionItem({ p, perms, bodies }: { p: PositionDef; perms: PermissionD
         {p.term_days && <span className="muted">{termLabel(p.term_days)}</span>}
         {body && <Badge tone="muted">Seat on {body.name}</Badge>}
         <span className="grow" />
-        {manage && !p.archived && (
+        {manage && passable(p) && !p.archived && (
           <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
             Edit
           </Button>
@@ -134,7 +139,7 @@ function PositionItem({ p, perms, bodies }: { p: PositionDef; perms: PermissionD
       {p.holders.length > 0 && (
         <ul className="holders">
           {p.holders.map((t) => (
-            <HolderRow key={t.id} position={p} term={t} name={userName(t.user_id)} canEnd={appoint} self={t.user_id === me.id} />
+            <HolderRow key={t.id} position={p} term={t} name={userName(t.user_id)} canEnd={canEnd} self={t.user_id === me.id} />
           ))}
         </ul>
       )}
@@ -271,7 +276,7 @@ function AppointForm({ position, candidates, onDone }: { position: PositionDef; 
 }
 
 function PositionForm({ position, perms, bodies, onDone }: { position?: PositionDef; perms: PermissionDef[]; bodies: Body[]; onDone: () => void }) {
-  const { can } = useApp();
+  const { me } = useApp();
   const [bodyId, setBodyId] = useState(position?.body_id ? String(position.body_id) : "");
   const [name, setName] = useState(position?.name ?? "");
   const [description, setDescription] = useState(position?.description ?? "");
@@ -327,26 +332,7 @@ function PositionForm({ position, perms, bodies, onDone }: { position?: Position
           )}
         </Field>
       )}
-      <fieldset className="perm-grid">
-        <legend>What holders can do on top of their role</legend>
-        {perms.map((p) => {
-          const mine = can(p.key);
-          return (
-            <label key={p.key} className={`perm ${mine ? "" : "is-locked"}`} title={mine ? undefined : "You don't have this permission, so you can't give it."}>
-              <input
-                type="checkbox"
-                checked={chosen.includes(p.key)}
-                disabled={!mine}
-                onChange={(e) => setChosen((c) => (e.target.checked ? [...c, p.key] : c.filter((x) => x !== p.key)))}
-              />
-              <span>
-                <span className="perm-label">{p.label}</span>
-                <span className="perm-desc">{p.description}</span>
-              </span>
-            </label>
-          );
-        })}
-      </fieldset>
+      <PermissionPicker me={me} legend="What holders can do on top of their role" perms={perms} chosen={chosen} onChange={setChosen} />
       <ErrorNote>{m.error}</ErrorNote>
       <div className="form-actions">
         <Button type="submit" variant="primary" busy={m.busy}>

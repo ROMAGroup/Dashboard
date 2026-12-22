@@ -298,8 +298,19 @@ pub async fn reset_link(
         .call(move |conn| {
             let (name, role): (String, String) =
                 conn.query_row("SELECT name, role FROM users WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            // Resetting someone's password is a way into their account.
+            // Resetting someone's password is a way into their account, so
+            // it hands over everything the account can do, seats included.
             ensure_can_grant(conn, &user, &role)?;
+            let seats = auth::held_positions(conn, Some(id))?;
+            if !seats
+                .iter()
+                .flat_map(|(_, _, p)| auth::position_permissions(p))
+                .all(|p| user.can_pass_on(&p))
+            {
+                return Err(AppError::bad(
+                    "That person holds a position with permissions your role doesn't have, so you can't reset their password.",
+                ));
+            }
             let expires = ts(chrono::Utc::now() + chrono::Duration::hours(RESET_HOURS));
             conn.execute(
                 "INSERT INTO invites (token_hash, role, created_by, created_at, expires_at, reset_user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -311,8 +322,9 @@ pub async fn reset_link(
         .await
 }
 
-/// A role may be given (or taken away) only by someone who holds every
-/// permission it grants. Stops "manage people" from becoming "admin".
+/// A role may be given (or taken away) only by someone whose own role has
+/// every permission it grants. Stops "manage people" from becoming "admin",
+/// and a term-limited seat from becoming a permanent role.
 pub fn ensure_can_grant(conn: &Connection, user: &CurrentUser, role: &str) -> AppResult<()> {
     auth::check_role(conn, role)?;
     let stored: String = conn.query_row(
@@ -321,11 +333,11 @@ pub fn ensure_can_grant(conn: &Connection, user: &CurrentUser, role: &str) -> Ap
         |r| r.get(0),
     )?;
     let perms = auth::role_permissions(role, &stored);
-    if perms.iter().all(|p| user.can(p)) {
+    if perms.iter().all(|p| user.can_pass_on(p)) {
         Ok(())
     } else {
         Err(AppError::bad(
-            "You can't give or take away a role with permissions you don't have.",
+            "You can't give or take away a role with permissions your own role doesn't have.",
         ))
     }
 }

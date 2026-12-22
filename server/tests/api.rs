@@ -2294,3 +2294,267 @@ async fn issue_44_a_voting_body_cant_be_put_under_a_new_body_directly() {
         r.text
     );
 }
+
+#[tokio::test]
+async fn powers_held_through_a_seat_can_be_used_but_not_passed_on() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
+    let mut a = admin(&app).await;
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut remy = invite(&mut a, "viewer", "Remy", "remy@studio.example").await;
+    let remy_id = me(&mut remy).await["id"].as_i64().unwrap();
+    let mut kit = invite(&mut a, "viewer", "Kit", "kit@studio.example").await;
+    let kit_id = me(&mut kit).await["id"].as_i64().unwrap();
+    let ok = |r: Res| assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let refused = |r: Res| {
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+        assert!(
+            r.text.contains("your role") || r.text.contains("your own role"),
+            "refused for another reason: {}",
+            r.text
+        );
+    };
+    let powers = json!(["people.manage", "governance.manage", "governance.appoint"]);
+
+    // The admin sets up: a one-year chair, a deputy seat, an HR role, and a
+    // council that hasn't voted yet, one of whose seats grants something.
+    ok(a.post(
+        "/api/positions",
+        json!({ "name": "Chair", "term_days": 365, "permissions": powers }),
+    )
+    .await);
+    ok(a.post(
+        "/api/positions",
+        json!({ "name": "Deputy", "permissions": ["governance.appoint"], "seats": 2 }),
+    )
+    .await);
+    ok(a.post(
+        "/api/roles",
+        json!({ "name": "HR", "permissions": ["people.manage"] }),
+    )
+    .await);
+    let council = id_of(
+        &a.post(
+            "/api/bodies",
+            json!({ "name": "Council", "kind": "council" }),
+        )
+        .await,
+    );
+    ok(a.post(
+        "/api/positions",
+        json!({ "name": "Council chair", "body_id": council, "permissions": ["governance.manage"] }),
+    )
+    .await);
+    ok(a.post(
+        "/api/positions",
+        json!({ "name": "Council member", "body_id": council, "seats": 3 }),
+    )
+    .await);
+    let deputy_term = id_of(
+        &a.post("/api/positions/deputy/terms", json!({ "user_id": kit_id }))
+            .await,
+    );
+    ok(
+        a.post("/api/positions/chair/terms", json!({ "user_id": jun_id }))
+            .await,
+    );
+
+    // The API tells the app which powers can be passed on: the role's.
+    let who = me(&mut jun).await;
+    let has = |list: &str, p: &str| who[list].as_array().unwrap().iter().any(|x| x == p);
+    assert!(has("permissions", "governance.manage"));
+    assert!(!has("role_permissions", "governance.manage"));
+    assert!(has("role_permissions", "entries.create"));
+
+    // Positions: not a new one...
+    refused(
+        jun.post(
+            "/api/positions",
+            json!({ "name": "Shadow chair", "permissions": powers }),
+        )
+        .await,
+    );
+    // ...not an old one made stronger, though anything the role has is fine...
+    ok(jun
+        .post(
+            "/api/positions",
+            json!({ "name": "Helper", "seats": 3, "permissions": ["entries.create"] }),
+        )
+        .await);
+    refused(
+        jun.put(
+            "/api/positions/helper",
+            json!({ "name": "Helper", "seats": 3, "permissions": ["entries.create", "governance.manage"] }),
+        )
+        .await,
+    );
+    // ...not the chair's own seat with its term limit taken off...
+    refused(
+        jun.put(
+            "/api/positions/chair",
+            json!({ "name": "Chair", "seats": 2, "permissions": powers }),
+        )
+        .await,
+    );
+    // ...and not by putting someone in a seat the admin made.
+    refused(
+        jun.post("/api/positions/deputy/terms", json!({ "user_id": remy_id }))
+            .await,
+    );
+    ok(jun
+        .post("/api/positions/helper/terms", json!({ "user_id": jun_id }))
+        .await);
+
+    // Bodies: a member could vote anyone into the council's chair, so Jun
+    // can't put anyone on it, directly or by moving a held seat there.
+    refused(
+        jun.post(
+            "/api/positions/council-member/terms",
+            json!({ "user_id": jun_id }),
+        )
+        .await,
+    );
+    refused(
+        jun.put(
+            "/api/positions/helper",
+            json!({ "name": "Helper", "seats": 3, "permissions": ["entries.create"], "body_id": council }),
+        )
+        .await,
+    );
+    ok(a.post(
+        "/api/positions/council-member/terms",
+        json!({ "user_id": jun_id }),
+    )
+    .await);
+    let club = id_of(
+        &jun.post(
+            "/api/bodies",
+            json!({ "name": "Film club", "kind": "committee" }),
+        )
+        .await,
+    );
+    ok(jun
+        .put(
+            "/api/positions/helper",
+            json!({ "name": "Helper", "seats": 3, "permissions": ["entries.create"], "body_id": club }),
+        )
+        .await);
+    ok(jun
+        .post("/api/positions/helper/terms", json!({ "user_id": remy_id }))
+        .await);
+
+    // Roles: not a new one, a stronger old one, or a change to or removal
+    // of one that has the power.
+    refused(
+        jun.post(
+            "/api/roles",
+            json!({ "name": "Shadow", "permissions": ["people.manage"] }),
+        )
+        .await,
+    );
+    ok(jun
+        .post(
+            "/api/roles",
+            json!({ "name": "Writer", "permissions": ["entries.create"] }),
+        )
+        .await);
+    refused(
+        jun.put(
+            "/api/roles/writer",
+            json!({ "name": "Writer", "permissions": ["entries.create", "people.manage"] }),
+        )
+        .await,
+    );
+    refused(
+        jun.put("/api/roles/hr", json!({ "name": "HR", "permissions": [] }))
+            .await,
+    );
+    refused(jun.delete("/api/roles/hr").await);
+
+    // People: not by giving the role (to themselves or in an invite), by
+    // taking it away, or by getting into an account that has the power by
+    // role or by seat.
+    refused(
+        jun.put(
+            &format!("/api/users/{jun_id}"),
+            json!({ "name": "Jun", "role": "hr", "disabled": false }),
+        )
+        .await,
+    );
+    refused(jun.post("/api/invites", json!({ "role": "hr" })).await);
+    refused(
+        jun.post(&format!("/api/users/{kit_id}/reset-link"), json!({}))
+            .await,
+    );
+    ok(jun
+        .post(&format!("/api/users/{remy_id}/reset-link"), json!({}))
+        .await);
+    ok(jun
+        .put(
+            &format!("/api/users/{remy_id}"),
+            json!({ "name": "Remy", "role": "writer", "disabled": false }),
+        )
+        .await);
+    ok(a.put(
+        &format!("/api/users/{remy_id}"),
+        json!({ "name": "Remy", "role": "hr", "disabled": false }),
+    )
+    .await);
+    refused(
+        jun.put(
+            &format!("/api/users/{remy_id}"),
+            json!({ "name": "Remy", "role": "viewer", "disabled": false }),
+        )
+        .await,
+    );
+    refused(
+        jun.post(&format!("/api/users/{remy_id}/reset-link"), json!({}))
+            .await,
+    );
+
+    // Using the powers still works, also on seats that grant them.
+    ok(jun
+        .post(
+            &format!("/api/positions/deputy/terms/{deputy_term}/end"),
+            json!({ "reason": "Done" }),
+        )
+        .await);
+    ok(jun
+        .post("/api/positions/deputy/archive", json!({ "archived": true }))
+        .await);
+
+    // When the term runs out, nothing of the chair's is left with Jun.
+    state
+        .db
+        .call(|c| {
+            c.execute(
+                "UPDATE position_terms SET ends_at = '2000-01-01T00:00:00Z' WHERE position_key = 'chair'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let left = me(&mut jun).await["permissions"].to_string();
+    for p in powers.as_array().unwrap() {
+        assert!(!left.contains(p.as_str().unwrap()), "{p} in {left}");
+    }
+
+    // That can't lock the studio out: there is always an active admin,
+    // whose role can pass on everything.
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    assert_eq!(
+        a.put(
+            &format!("/api/users/{admin_id}"),
+            json!({ "name": "Avery", "role": "member", "disabled": false }),
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    ok(
+        a.post("/api/positions/chair/terms", json!({ "user_id": kit_id }))
+            .await,
+    );
+}

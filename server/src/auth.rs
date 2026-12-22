@@ -198,7 +198,8 @@ pub struct CurrentUser {
     pub role_name: String,
     /// The role's permissions plus those of every position held now.
     pub permissions: Vec<String>,
-    /// Only the role's: what this person has without their positions.
+    /// Only the role's: what this person has without their positions, and
+    /// so what they can pass on to others (`can_pass_on`).
     pub role_permissions: Vec<String>,
     pub teams: Vec<Membership>,
     pub positions: Vec<HeldPosition>,
@@ -208,6 +209,13 @@ impl CurrentUser {
     pub fn can(&self, permission: &str) -> bool {
         debug_assert!(is_permission(permission), "unknown permission {permission}");
         self.permissions.iter().any(|p| p == permission)
+    }
+    /// Whether this person may hand `permission` on, through a role, a
+    /// position or an account. Only the role's permissions count: a seat's
+    /// are lent for a term, so handing them on would let them outlive it.
+    pub fn can_pass_on(&self, permission: &str) -> bool {
+        debug_assert!(is_permission(permission), "unknown permission {permission}");
+        self.role_permissions.iter().any(|p| p == permission)
     }
     pub fn require(&self, permission: &str) -> AppResult<()> {
         if self.can(permission) {

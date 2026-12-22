@@ -59,13 +59,21 @@ not a record visibility and stays text.
   comment, log readings, manage teams, people and roles, info types, Google,
   export). Admin (always everything), Member and Viewer are built in; people
   with "manage people and roles" add more in Settings > Roles. Code checks
-  permissions, never role names. Nobody can grant a permission they lack.
+  permissions, never role names. Nobody can grant a permission their own
+  role lacks (`CurrentUser::can_pass_on`; `/api/auth/me` sends the list as
+  `role_permissions`).
 - Positions (`positions`, `position_terms`) are seats held for a term. A
   person's permissions are their role's plus those of every position they
   hold now (`auth::load_user`); a term counts while `ended_at` is empty and
   `ends_at` is empty or still ahead, so a set term ends by itself with no
-  job. Creating, changing, filling or emptying a position needs every
-  permission it grants. Terms are never deleted; deactivating an account
+  job. Emptying or archiving a position needs every permission it grants.
+  Creating, changing or filling one needs them from the person's role: a
+  seat's powers can be used but not passed on, or they would outlive the
+  term. The same holds for roles (create, change, delete, give, take),
+  for reset links (the target's role and seats) and for directly putting
+  someone on a body (all its seats, since members vote people into them).
+  Nobody can be locked out by this: the last active admin can't be
+  demoted or deactivated, and Admin's role has everything. Terms are never deleted; deactivating an account
   ends its terms. Who holds what is studio-wide, and so is its history.
 - Bodies and motions (`bodies`, `motions`, `votes`; `routes/motions.rs`).
   A position with a `body_id` is a seat on that body; its current holders
