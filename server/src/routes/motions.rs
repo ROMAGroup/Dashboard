@@ -651,16 +651,22 @@ fn apply(tx: &Transaction, m: &Row) -> AppResult<Result<(), String>> {
             let (Some(key), Some(uid)) = (&m.position_key, m.user_id) else {
                 return Ok(Err("it names no seat or person".into()));
             };
-            let pos: Option<(String, i64, Option<i64>, bool)> = tx
+            type Seat = (String, i64, Option<i64>, bool, Option<i64>);
+            let pos: Option<Seat> = tx
                 .query_row(
-                    "SELECT name, seats, term_days, archived FROM positions WHERE key = ?1",
+                    "SELECT name, seats, term_days, archived, body_id FROM positions WHERE key = ?1",
                     [key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            let Some((pname, seats, term_days, archived)) = pos else {
+            let Some((pname, seats, term_days, archived, seat_body)) = pos else {
                 return Ok(Err("the position is gone".into()));
             };
+            // An empty seat can move while the vote is open. Filling it then
+            // would put someone on a body that didn't vote for them.
+            if seat_body != Some(m.body_id) {
+                return Ok(Err("the seat moved to another body".into()));
+            }
             if archived {
                 return Ok(Err("the position was archived".into()));
             }

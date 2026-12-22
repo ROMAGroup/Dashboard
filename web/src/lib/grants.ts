@@ -29,6 +29,12 @@ export const membershipsPassable = (me: Me, u: User, positions: PositionDef[] | 
 export const seatsPassable = (me: Me, u: User, positions: PositionDef[] | undefined) =>
   !!seatsOf(u, positions)?.every((p) => p && positionPassable(me, p)) && membershipsPassable(me, u, positions);
 
+/** The studio lead's vote breaks ties on any body they sit on, so choosing
+ *  one directly takes a role that could fill every body. */
+const LEAD = "studio-lead";
+const everyBodyPassable = (me: Me, positions: PositionDef[]) =>
+  positions.every((p) => p.body_id === null || positionPassable(me, p));
+
 /** What `me` may do with a position. Archiving or emptying one needs every
  *  permission it gives, by role or seat; saving or filling it hands them
  *  on, so there only the role's count. (The server also lets someone take
@@ -42,7 +48,7 @@ export function positionActions(me: Me, p: PositionDef, positions: PositionDef[]
     edit: manage && !p.archived && positionPassable(me, p),
     archive: manage && !p.archived && p.holders.length === 0,
     restore: manage && p.archived,
-    appoint: seat && positionPassable(me, p),
+    appoint: seat && positionPassable(me, p) && (p.key !== LEAD || everyBodyPassable(me, positions)),
     end: seat,
   };
 }

@@ -24,7 +24,7 @@ People who can appoint pick **Appoint someone** on a position, and **End term** 
 
 You can only make or fill a position that gives permissions your own role has, and you only see **Edit** on those. If you have a permission only because of a seat you hold, you can use it, but you can't give it to someone else or make your own seat last longer. You can still end a term in such a position, or archive it. A position nobody holds can be archived; its history stays.
 
-The same goes for seats on a body, because its members can vote each other into its other seats. Unless your role has every permission a body's seats give, you can't put someone on it, take someone off it (by ending their term, moving their seat or deactivating their account), change how it votes, or make one of its members studio lead, whose vote breaks ties. You can always step down yourself.
+The same goes for seats on a body, because its members can vote each other into its other seats. Unless your role has every permission a body's seats give, you can't put someone on it, take someone off it (by ending their term, moving their seat or deactivating their account), or change how it votes. You also can't choose the studio lead, whose vote breaks ties on every body they sit on, or move that seat to another body. You can always step down yourself.
 
 You can't make a password reset link for someone whose role or seats can do more than your role, or who sits on such a body. If they're given a seat like that after you made the link, the link stops working; ask an admin for a new one.
 

@@ -81,8 +81,10 @@ not a record visibility and stays text.
   its seats grant, archived seats included (`positions::ensure_can_seat`).
   That covers appointing to it, ending someone else's term on it, moving a
   held seat on or off, deactivating a member, changing its quorum, yes
-  shares or days to vote, and appointing a member as studio lead, who has
-  the casting vote. A reset link opens the account, so it needs the same
+  shares or days to vote. Appointing the studio lead, who has the casting
+  vote on any body they join, or moving that seat to another body, needs it
+  for every body (`ensure_can_choose_lead`). A motion fills a seat only
+  while the seat is still on the body that voted. A reset link opens the account, so it needs the same
   for each body the target sits on, and the target's role and seats
   (`users::ensure_can_enter`, checked when the link is made and again when
   it is used, against its maker's role then). Anyone may step down from

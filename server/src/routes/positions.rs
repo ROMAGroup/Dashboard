@@ -248,6 +248,20 @@ pub fn ensure_can_seat_all(conn: &Connection, user: &CurrentUser, member: i64) -
     Ok(())
 }
 
+/// `ensure_can_seat` for every body. The studio lead's vote breaks a tie on
+/// any body they sit on, now or later, so directly choosing the lead, or the
+/// body that elects them, needs a role that could fill all of them.
+fn ensure_can_choose_lead(conn: &Connection, user: &CurrentUser) -> AppResult<()> {
+    let bodies = conn
+        .prepare("SELECT id FROM bodies")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    for body in bodies {
+        ensure_can_seat(conn, user, Some(body))?;
+    }
+    Ok(())
+}
+
 /// Nobody can change, archive or end a term in a position that grants a
 /// permission they don't hold themselves, by role or position.
 fn ensure_holds(user: &CurrentUser, perms: &[String]) -> AppResult<()> {
@@ -438,6 +452,9 @@ pub async fn update(
                 ensure_can_seat(conn, &user, old_body)?;
                 ensure_can_seat(conn, &user, c.body_id)?;
             }
+            if key == TIE_BREAKER && old_body != c.body_id {
+                ensure_can_choose_lead(conn, &user)?;
+            }
             if c.seats < held_count(conn, &key)? {
                 return Err(AppError::bad(
                     "More people hold it than that. End someone's term first.",
@@ -547,9 +564,8 @@ pub async fn appoint(
             ensure_can_grant(&user, &perms)?;
             ensure_direct_allowed(conn, body_id)?;
             ensure_can_seat(conn, &user, body_id)?;
-            // The casting vote on a tie counts on every body they sit on.
             if key == TIE_BREAKER {
-                ensure_can_seat_all(conn, &user, input.user_id)?;
+                ensure_can_choose_lead(conn, &user)?;
             }
             let who: Option<String> = conn
                 .query_row(

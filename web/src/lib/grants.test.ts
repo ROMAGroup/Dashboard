@@ -58,6 +58,12 @@ describe("what a person may do with a position", () => {
     expect(may(jun, clubber)).toMatchObject({ edit: true, appoint: true, end: true });
     expect(may(lead, member)).toMatchObject({ edit: true, appoint: true, end: true });
   });
+  it("leaves choosing the studio lead to a role that could fill every body", () => {
+    const studioLead = pos("studio-lead", null, []);
+    expect(may(jun, studioLead)).toMatchObject({ edit: true, appoint: false, end: true });
+    expect(may(lead, studioLead).appoint).toBe(true);
+    expect(positionActions(jun, studioLead, [studioLead, clubber]).appoint).toBe(true);
+  });
   it("needs the permission to act, and every permission it gives", () => {
     const none = { edit: false, archive: false, restore: false, appoint: false, end: false };
     expect(may({ permissions: ["entries.create"], role_permissions: ["entries.create"] } as Me, helper)).toEqual(none);
