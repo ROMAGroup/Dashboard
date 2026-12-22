@@ -4,7 +4,7 @@ For tracking where the studio is going and how it's doing.
 
 ## Goals
 
-A goal is something we're working towards, with a due date. Add **key results** (the measurable steps) and the progress bar moves as they're done. A goal can sit under a bigger goal.
+A goal is something we're working towards, with a due date. Add **key results** (the measurable steps) and the progress bar moves as they're done. A goal can sit under a bigger goal. When the bigger one is done, the parts that aren't stay on the list on their own.
 
 ![Goals](../../public/guide/goals.png)
 

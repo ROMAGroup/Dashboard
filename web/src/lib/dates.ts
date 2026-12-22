@@ -55,6 +55,19 @@ export function occursOn(e: Entry, day: Date): boolean {
   return startOfDay(start).getTime() <= d && d <= end.getTime();
 }
 
+/** Local days as the server's from/to. It compares UTC dates, which can be a
+ *  day off here, so this asks for a day more; `inDays` then picks. */
+export function dayParams(from: Date | null, to: Date | null): string {
+  return (from ? `&from=${dayKey(addDays(from, -1))}` : "") + (to ? `&to=${dayKey(addDays(to, 1))}` : "");
+}
+
+/** True if any of the entry falls on the local days from..to. */
+export function inDays(e: Entry, from: Date | null, to: Date | null): boolean {
+  const start = entryWhen(e);
+  const end = entryEndDay(e);
+  return !!start && !!end && (!from || end >= startOfDay(from)) && (!to || startOfDay(start) <= startOfDay(to));
+}
+
 const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
 const longDayFmt = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });

@@ -15,20 +15,45 @@ const GROUPS: { status: string[]; title: string }[] = [
   { status: ["done"], title: "Done" },
 ];
 
+export type GoalNode = { goal: Entry; kids: GoalNode[] };
+
+/** Goals as they are listed: under their parent, or on their own when the
+ *  parent isn't shown (a filter, or a done goal that is left out). Every goal
+ *  has one place, also when two are each other's parent. */
+export function goalTree(goals: Entry[], withDone: boolean): GoalNode[] {
+  const order = new Map(goals.map((g, i) => [g.id, i]));
+  const placed = new Set<number>();
+  const kids = (id: number) => goals.filter((g) => g.parent_id === id && !placed.has(g.id));
+  const roots: GoalNode[] = [];
+  const place = (goal: Entry): GoalNode => {
+    placed.add(goal.id);
+    return { goal, kids: kids(goal.id).map(place) };
+  };
+  const start = (goal: Entry) => {
+    if (placed.has(goal.id)) return;
+    if (withDone || goal.status !== "done") {
+      roots.push(place(goal));
+      return;
+    }
+    placed.add(goal.id);
+    kids(goal.id).forEach(start);
+  };
+  goals.filter((g) => !g.parent_id || !order.has(g.parent_id)).forEach(start);
+  goals.forEach(start); // what is left goes round in circles
+  return roots.sort((a, b) => order.get(a.goal.id)! - order.get(b.goal.id)!);
+}
+
 export function Goals() {
   const { withLens, openNew, can, lens } = useApp();
   const [show, setShow] = useState<"active" | "all">("active");
   const { data, loading } = useQuery<Entry[]>(withLens("/entries?kind=goal&sort=date"));
   const goals = data ?? [];
-  const ids = new Set(goals.map((g) => g.id));
-  // Children are listed under their parent when the parent is in view.
-  const top = goals.filter((g) => !g.parent_id || !ids.has(g.parent_id));
-  const kids = (id: number) => goals.filter((g) => g.parent_id === id);
+  const top = goalTree(goals, show === "all");
 
-  const render = (g: Entry, depth = 0): React.ReactNode => (
-    <div key={g.id} className="goal-tree" style={{ ["--depth" as string]: depth }}>
-      <EntryRow e={g} showKind={false} />
-      {kids(g.id).map((k) => render(k, depth + 1))}
+  const render = (n: GoalNode, depth = 0): React.ReactNode => (
+    <div key={n.goal.id} className="goal-tree" style={{ ["--depth" as string]: depth }}>
+      <EntryRow e={n.goal} showKind={false} />
+      {n.kids.map((k) => render(k, depth + 1))}
     </div>
   );
 
@@ -64,11 +89,11 @@ export function Goals() {
         </Empty>
       ) : (
         GROUPS.filter((g) => show === "all" || !g.status.includes("done")).map((grp) => {
-          const items = top.filter((g) => grp.status.includes(g.status));
+          const items = top.filter((n) => grp.status.includes(n.goal.status));
           if (!items.length) return null;
           return (
             <Section key={grp.title} title={`${grp.title} · ${items.length}`}>
-              <div className="rows">{items.map((g) => render(g))}</div>
+              <div className="rows">{items.map((n) => render(n))}</div>
             </Section>
           );
         })

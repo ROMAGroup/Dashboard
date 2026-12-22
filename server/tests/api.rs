@@ -506,6 +506,38 @@ async fn validation_rejects_unsafe_or_broken_input() {
 }
 
 #[tokio::test]
+async fn a_goal_cannot_be_part_of_itself() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut ids = Vec::new();
+    for parent in [None, Some(0), Some(1)] {
+        let parent = parent.map(|i: usize| ids[i]);
+        let r = a
+            .post(
+                "/api/entries",
+                json!({ "kind": "goal", "title": "G", "status": "on_track", "parent_id": parent }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        ids.push(id_of(&r));
+    }
+    let mut put = async |id: i64, parent: Option<i64>| {
+        let body =
+            json!({ "kind": "goal", "title": "G", "status": "on_track", "parent_id": parent });
+        a.put(&format!("/api/entries/{id}"), body).await.status
+    };
+    // Under itself, its part, or a part of its part.
+    for parent in &ids {
+        assert_eq!(put(ids[0], Some(*parent)).await, StatusCode::BAD_REQUEST);
+    }
+    // Anywhere else is fine, and so is saving one that stays where it is.
+    assert_eq!(put(ids[2], Some(ids[0])).await, StatusCode::OK);
+    assert_eq!(put(ids[2], Some(ids[0])).await, StatusCode::OK);
+    assert_eq!(put(ids[1], Some(ids[2])).await, StatusCode::OK);
+    assert_eq!(put(ids[1], None).await, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn concurrent_edits_are_detected() {
     let app = app();
     let mut a = admin(&app).await;

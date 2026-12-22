@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import { useQuery } from "../api";
 import { useApp } from "../context";
-import { dayKey, entryWhen, startOfDay } from "../lib/dates";
+import { dayParams, inDays, startOfDay } from "../lib/dates";
 import { KINDS } from "../lib/kinds";
 import type { Entry, Kind } from "../types";
 import { EntryRow } from "../components/EntryRow";
@@ -22,22 +22,17 @@ export function KindList({ kind }: { kind: Kind }) {
   const [tag, setTag] = useState("");
   const [when, setWhen] = useState<"upcoming" | "past">("upcoming");
   const isMeeting = kind === "meeting";
-  const today = dayKey(startOfDay(new Date()));
+  const today = startOfDay(new Date());
+  const [from, to] = when === "upcoming" ? [today, null] : [null, today];
   const params = new URLSearchParams({ kind });
   if (q.trim()) params.set("q", q.trim());
   if (tag) params.set("tag", tag);
   if (isMeeting) {
-    if (when === "upcoming") {
-      params.set("from", today);
-      params.set("sort", "date");
-    } else {
-      params.set("to", today);
-      params.set("sort", "-date");
-    }
+    params.set("sort", when === "upcoming" ? "date" : "-date");
   }
-  const { data, loading } = useQuery<Entry[]>(withLens(`/entries?${params}`));
+  const { data, loading } = useQuery<Entry[]>(withLens(`/entries?${params}${isMeeting ? dayParams(from, to) : ""}`));
   const tags = useQuery<{ tag: string; count: number }[]>("/tags").data ?? [];
-  const items = (data ?? []).filter((e) => !isMeeting || when === "past" || (entryWhen(e) ?? new Date()) >= startOfDay(new Date()));
+  const items = (data ?? []).filter((e) => !isMeeting || inDays(e, from, to));
   const openActions = isMeeting ? items.flatMap((m) => (m.data.action_items ?? []).filter((a: { done: boolean }) => !a.done).map(() => m)) : [];
 
   return (
