@@ -1101,6 +1101,13 @@ pub async fn purge(
                 "UPDATE entries SET parent_id = NULL WHERE parent_id = ?1",
                 [id],
             )?;
+            // Its event may still be in Google, where only the next sync can
+            // remove it.
+            tx.execute(
+                "INSERT OR IGNORE INTO google_removals (event_id)
+                 SELECT google_event_id FROM entries WHERE id = ?1 AND google_event_id IS NOT NULL",
+                [id],
+            )?;
             tx.execute("DELETE FROM entries WHERE id = ?1", [id])?;
             tx.execute(
                 "UPDATE activity SET entry_title = '(deleted)', detail = '' WHERE entry_id = ?1",

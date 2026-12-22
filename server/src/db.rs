@@ -19,6 +19,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (8, include_str!("../migrations/0008_activity_team.sql")),
     (9, include_str!("../migrations/0009_sourcecontrol.sql")),
     (10, include_str!("../migrations/0010_move_motions.sql")),
+    (11, include_str!("../migrations/0011_google_events.sql")),
 ];
 
 #[derive(Clone)]
@@ -169,7 +170,11 @@ mod tests {
         let conn = db.lock();
         assert_eq!(rows(&conn, motions), before);
         assert_eq!(others.map(|q| rows(&conn, q)), before_others);
-        assert_eq!(rows(&conn, "PRAGMA user_version"), ["Integer(10)"]);
+        let newest = MIGRATIONS.last().unwrap().0;
+        assert_eq!(
+            rows(&conn, "PRAGMA user_version"),
+            [format!("Integer({newest})")]
+        );
         assert_eq!(
             rows(
                 &conn,

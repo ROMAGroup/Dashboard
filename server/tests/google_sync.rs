@@ -1,12 +1,14 @@
 //! Google Calendar sync against a local fake of Google's OAuth and Calendar
 //! APIs. No real Google account or network is used.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{Request, StatusCode};
+use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::Engine;
@@ -20,34 +22,56 @@ use tower::ServiceExt;
 struct Fake {
     inserted: Vec<Value>,
     deleted: Vec<String>,
+    patched: Vec<(String, Value)>,
     list_calls: usize,
+    /// The sync token of the last listing: where it carried on from.
+    listed_from: Option<String>,
+    /// The account that signs in, and how long an insert takes.
+    account: String,
+    insert_ms: u64,
+    /// The account can't see the calendar; an event was deleted in Google.
+    no_access: bool,
+    event_gone: bool,
 }
 
 type Shared = Arc<Mutex<Fake>>;
 
 async fn fake_google() -> (String, Shared) {
     let shared: Shared = Arc::default();
-    let id_payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(br#"{"email":"calendar@studio.example"}"#);
-    let token = move || {
-        let id_token = format!("h.{id_payload}.s");
-        async move {
-            Json(
-                json!({ "access_token": "access", "refresh_token": "refresh", "id_token": id_token }),
-            )
-        }
+    shared.lock().unwrap().account = "calendar@studio.example".into();
+    let token = |State(s): State<Shared>| async move {
+        let claims = json!({ "email": s.lock().unwrap().account });
+        let payload =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes());
+        Json(
+            json!({ "access_token": "access", "refresh_token": "refresh", "id_token": format!("h.{payload}.s") }),
+        )
     };
     let app = Router::new()
         .route("/token", post(token))
         .route(
             "/calendars/{cal}/events",
             post(|State(s): State<Shared>, Json(body): Json<Value>| async move {
-                let mut f = s.lock().unwrap();
-                f.inserted.push(body);
-                Json(json!({ "id": format!("g{}", f.inserted.len()) }))
+                // Google has the event before it has answered.
+                let (id, wait) = {
+                    let mut f = s.lock().unwrap();
+                    f.inserted.push(body);
+                    (format!("g{}", f.inserted.len()), f.insert_ms)
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                Json(json!({ "id": id }))
             })
-            .get(|State(s): State<Shared>| async move {
-                s.lock().unwrap().list_calls += 1;
+            .get(|State(s): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
+                {
+                    let mut f = s.lock().unwrap();
+                    f.list_calls += 1;
+                    if f.no_access {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    if q.get("maxResults").map(String::as_str) != Some("1") {
+                        f.listed_from = q.get("syncToken").cloned();
+                    }
+                }
                 Json(json!({
                     "items": [
                         { "id": "ext1", "status": "confirmed", "summary": "Publisher call",
@@ -58,15 +82,23 @@ async fn fake_google() -> (String, Shared) {
                     ],
                     "nextSyncToken": "sync-1"
                 }))
+                .into_response()
             }),
         )
         .route(
             "/calendars/{cal}/events/{id}",
             delete(|State(s): State<Shared>, Path((_c, id)): Path<(String, String)>| async move {
-                s.lock().unwrap().deleted.push(id);
+                let mut f = s.lock().unwrap();
+                if f.no_access || f.event_gone {
+                    return StatusCode::NOT_FOUND;
+                }
+                f.deleted.push(id);
                 StatusCode::NO_CONTENT
             })
-            .patch(|| async { Json(json!({})) }),
+            .patch(|State(s): State<Shared>, Path((_c, id)): Path<(String, String)>, Json(body): Json<Value>| async move {
+                s.lock().unwrap().patched.push((id, body));
+                Json(json!({}))
+            }),
         )
         .route("/health", get(|| async { "ok" }))
         .with_state(shared.clone());
@@ -258,4 +290,299 @@ async fn connect_push_and_pull() {
     assert_eq!(sum["removed"], 1);
     assert_eq!(fake.lock().unwrap().deleted, vec!["g1".to_string()]);
     let _ = private;
+}
+
+type Client = (Router, Option<String>);
+
+/// A server whose admin has connected Google Calendar.
+async fn connected() -> (Client, Shared) {
+    let (base, fake) = fake_google().await;
+    let mut cfg = Config::for_tests();
+    cfg.google = Some(GoogleConfig {
+        client_id: "client".into(),
+        client_secret: "secret".into(),
+        redirect_url: "http://localhost:8080/api/google/callback".into(),
+        sync_minutes: 0,
+        auth_url: format!("{base}/auth"),
+        token_url: format!("{base}/token"),
+        api_base: base.clone(),
+    });
+    let mut c = (router(AppState::new(cfg).unwrap()), None);
+    ok(&mut c, "POST", "/api/setup", json!({ "code": "test-setup-token-123456", "name": "A", "email": "a@studio.example", "password": "a long enough password" })).await;
+    connect(&mut c).await;
+    (c, fake)
+}
+
+async fn ok(c: &mut Client, method: &str, path: &str, body: Value) -> Value {
+    let (s, v, _) = call(&c.0, &mut c.1, method, path, body).await;
+    assert_eq!(s, StatusCode::OK, "{method} {path}: {v}");
+    v
+}
+
+async fn connect(c: &mut Client) {
+    let v = ok(c, "POST", "/api/google/connect", json!({})).await;
+    let state = v["url"].as_str().unwrap().split("state=").nth(1).unwrap();
+    let back = format!("/api/google/callback?code=x&state={state}");
+    let (_, _, h) = call(&c.0, &mut None, "GET", &back, json!({})).await;
+    assert_eq!(h["location"], "/settings/integrations?google=connected");
+}
+
+async fn sync(c: &mut Client) -> Value {
+    ok(c, "POST", "/api/google/sync", json!({})).await
+}
+
+async fn meeting(c: &mut Client, title: &str) -> Value {
+    ok(
+        c,
+        "POST",
+        "/api/entries",
+        json!({ "kind": "meeting", "title": title, "date_start": "2026-12-28T23:00:00Z" }),
+    )
+    .await
+}
+
+async fn purge(c: &mut Client, e: &Value) {
+    ok(c, "DELETE", &format!("/api/entries/{}", e["id"]), json!({})).await;
+    ok(
+        c,
+        "POST",
+        &format!("/api/entries/{}/purge", e["id"]),
+        json!({}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_entry_deleted_permanently_leaves_google() {
+    let (mut c, fake) = connected().await;
+    let e = meeting(&mut c, "Never should have been entered").await;
+    let kept = meeting(&mut c, "Weekly sync").await;
+    sync(&mut c).await;
+    purge(&mut c, &e).await;
+    // One that never got there leaves nothing to do.
+    let unsent = meeting(&mut c, "Not sent yet").await;
+    purge(&mut c, &unsent).await;
+    assert_eq!(sync(&mut c).await["removed"], 1);
+    assert_eq!(fake.lock().unwrap().deleted, ["g1"]);
+    // Done once, and the other event stays.
+    assert_eq!(sync(&mut c).await["removed"], 0);
+    let _ = kept;
+}
+
+#[tokio::test]
+async fn an_entry_deleted_while_it_is_sent_leaves_google() {
+    let (mut c, fake) = connected().await;
+    fake.lock().unwrap().insert_ms = 2_000;
+    let e = meeting(&mut c, "Never should have been entered").await;
+    let mut other = c.clone();
+    tokio::join!(sync(&mut c), async {
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        purge(&mut other, &e).await;
+        // The number of the newest entry is used again, here by a note.
+        let note = json!({ "kind": "note", "title": "Something else" });
+        let note = ok(&mut other, "POST", "/api/entries", note).await;
+        assert_eq!(note["id"], e["id"]);
+    });
+    assert_eq!(fake.lock().unwrap().inserted.len(), 1);
+    assert_eq!(sync(&mut c).await["removed"], 1);
+    assert_eq!(fake.lock().unwrap().deleted, ["g1"]);
+}
+
+#[tokio::test]
+async fn connecting_the_same_calendar_again_sends_nothing_twice() {
+    let (mut c, fake) = connected().await;
+    let e = meeting(&mut c, "Weekly sync").await;
+    let gone = meeting(&mut c, "Cancelled show").await;
+    sync(&mut c).await;
+    ok(&mut c, "DELETE", "/api/google", json!({})).await;
+    // What happens in between is caught up on.
+    purge(&mut c, &gone).await;
+    connect(&mut c).await;
+    let sum = sync(&mut c).await;
+    assert_eq!(
+        (&sum["pushed"], &sum["removed"]),
+        (&json!(0), &json!(1)),
+        "{sum}"
+    );
+    assert_eq!(fake.lock().unwrap().listed_from, None);
+    // Connecting on top of a connection is no different, and pulls on from
+    // where it was.
+    connect(&mut c).await;
+    assert_eq!(sync(&mut c).await["pushed"], 0);
+    assert_eq!(fake.lock().unwrap().inserted.len(), 2);
+    assert_eq!(fake.lock().unwrap().listed_from.as_deref(), Some("sync-1"));
+    let _ = e;
+}
+
+#[tokio::test]
+async fn another_accounts_own_calendar_starts_from_nothing() {
+    for disconnect in [true, false] {
+        let (mut c, fake) = connected().await;
+        let gone = meeting(&mut c, "Old show").await;
+        meeting(&mut c, "Weekly sync").await;
+        sync(&mut c).await;
+        purge(&mut c, &gone).await;
+        if disconnect {
+            ok(&mut c, "DELETE", "/api/google", json!({})).await;
+        }
+        fake.lock().unwrap().account = "second@studio.example".into();
+        connect(&mut c).await;
+        let sum = sync(&mut c).await;
+        assert_eq!(
+            (&sum["pushed"], &sum["removed"]),
+            (&json!(1), &json!(0)),
+            "{disconnect}: {sum}"
+        );
+        assert!(fake.lock().unwrap().deleted.is_empty());
+        assert_eq!(fake.lock().unwrap().listed_from, None);
+    }
+}
+
+#[tokio::test]
+async fn a_shared_calendar_is_the_same_for_another_account() {
+    let (mut c, fake) = connected().await;
+    // Which calendar it was goes by the last disconnect, not the first.
+    ok(&mut c, "DELETE", "/api/google", json!({})).await;
+    connect(&mut c).await;
+    let shared = json!({ "calendar_id": "studio@group.calendar.example" });
+    ok(&mut c, "PUT", "/api/google", shared).await;
+    meeting(&mut c, "Weekly sync").await;
+    sync(&mut c).await;
+    ok(&mut c, "DELETE", "/api/google", json!({})).await;
+    fake.lock().unwrap().account = "second@studio.example".into();
+    connect(&mut c).await;
+    let status = ok(&mut c, "GET", "/api/google", json!({})).await;
+    assert_eq!(status["calendar_id"], "studio@group.calendar.example");
+    assert_eq!(status["account_email"], "second@studio.example");
+    assert_eq!(sync(&mut c).await["pushed"], 0);
+}
+
+#[tokio::test]
+async fn two_syncs_at_once_send_an_event_once() {
+    let (mut c, fake) = connected().await;
+    fake.lock().unwrap().insert_ms = 300;
+    meeting(&mut c, "Weekly sync").await;
+    let mut other = c.clone();
+    let (a, b) = tokio::join!(sync(&mut c), sync(&mut other));
+    assert_eq!(
+        a["pushed"].as_u64().unwrap() + b["pushed"].as_u64().unwrap(),
+        1
+    );
+    assert_eq!(fake.lock().unwrap().inserted.len(), 1);
+}
+
+#[tokio::test]
+async fn an_edit_made_while_google_answers_goes_out_next_time() {
+    let (mut c, fake) = connected().await;
+    fake.lock().unwrap().insert_ms = 2_500;
+    let mut e = meeting(&mut c, "Weekly sync").await;
+    let mut other = c.clone();
+    tokio::join!(sync(&mut c), async {
+        // Times are whole seconds, so the edit is at least one later.
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        e["title"] = json!("Moved to Tuesday");
+        ok(
+            &mut other,
+            "PUT",
+            &format!("/api/entries/{}", e["id"]),
+            e.clone(),
+        )
+        .await;
+    });
+    assert_eq!(fake.lock().unwrap().inserted[0]["summary"], "Weekly sync");
+    assert_eq!(sync(&mut c).await["pushed"], 1);
+    {
+        let f = fake.lock().unwrap();
+        assert_eq!(
+            (f.patched[0].0.as_str(), &f.patched[0].1["summary"]),
+            ("g1", &json!("Moved to Tuesday"))
+        );
+    }
+    assert_eq!(sync(&mut c).await["pushed"], 0, "and only once");
+}
+
+#[tokio::test]
+async fn a_sync_makes_way_for_whoever_waits() {
+    let (mut c, fake) = connected().await;
+    for i in 0..5 {
+        meeting(&mut c, &format!("Day {i}")).await;
+    }
+    fake.lock().unwrap().insert_ms = 400;
+    let mut other = c.clone();
+    let mut waited = std::time::Duration::ZERO;
+    let (sum, ()) = tokio::join!(sync(&mut c), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let start = std::time::Instant::now();
+        ok(&mut other, "DELETE", "/api/google", json!({})).await;
+        waited = start.elapsed();
+    });
+    assert!(waited.as_millis() < 1_000, "{waited:?}");
+    assert_eq!(sum["pushed"], 1);
+    // The rest goes out after connecting again, and nothing twice.
+    connect(&mut c).await;
+    assert_eq!(sync(&mut c).await["pushed"], 4);
+    assert_eq!(fake.lock().unwrap().inserted.len(), 5);
+}
+
+#[tokio::test]
+async fn a_sync_whose_request_is_cut_off_doubles_nothing() {
+    let (mut c, fake) = connected().await;
+    for i in 0..3 {
+        meeting(&mut c, &format!("Day {i}")).await;
+    }
+    fake.lock().unwrap().insert_ms = 200;
+    let cut = std::time::Duration::from_millis(100);
+    let asked = tokio::time::timeout(cut, sync(&mut c)).await;
+    assert!(asked.is_err(), "the request was dropped in the middle");
+    assert_eq!(sync(&mut c).await["pushed"], 0, "the first one ran on");
+    assert_eq!(fake.lock().unwrap().inserted.len(), 3);
+}
+
+#[tokio::test]
+async fn a_calendar_changed_during_a_sync_gets_every_event() {
+    let (mut c, fake) = connected().await;
+    for i in 0..3 {
+        meeting(&mut c, &format!("Day {i}")).await;
+    }
+    fake.lock().unwrap().insert_ms = 300;
+    let mut other = c.clone();
+    tokio::join!(sync(&mut c), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let shared = json!({ "calendar_id": "studio@group.calendar.example" });
+        ok(&mut other, "PUT", "/api/google", shared).await;
+    });
+    assert_eq!(sync(&mut c).await["pushed"], 3);
+    // The same for the primary calendar of another account.
+    let primary = json!({ "calendar_id": "primary" });
+    ok(&mut c, "PUT", "/api/google", primary).await;
+    fake.lock().unwrap().account = "second@studio.example".into();
+    tokio::join!(sync(&mut c), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        connect(&mut other).await;
+    });
+    assert_eq!(sync(&mut c).await["pushed"], 3);
+}
+
+#[tokio::test]
+async fn an_event_counts_as_deleted_only_if_the_calendar_answers() {
+    let (mut c, fake) = connected().await;
+    let purged = meeting(&mut c, "Deleted for good").await;
+    let archived = meeting(&mut c, "Archived").await;
+    sync(&mut c).await;
+    purge(&mut c, &purged).await;
+    let path = format!("/api/entries/{}", archived["id"]);
+    ok(&mut c, "DELETE", &path, json!({})).await;
+    fake.lock().unwrap().no_access = true;
+    let (s, v, _) = call(&c.0, &mut c.1, "POST", "/api/google/sync", json!({})).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    fake.lock().unwrap().no_access = false;
+    assert_eq!(sync(&mut c).await["removed"], 2);
+    assert_eq!(fake.lock().unwrap().deleted, ["g1", "g2"]);
+    // One that somebody deleted in Google is done.
+    let third = meeting(&mut c, "Deleted in Google").await;
+    sync(&mut c).await;
+    fake.lock().unwrap().event_gone = true;
+    purge(&mut c, &third).await;
+    assert_eq!(sync(&mut c).await["removed"], 1);
+    assert_eq!(sync(&mut c).await["removed"], 0);
 }
