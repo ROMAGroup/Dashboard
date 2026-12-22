@@ -88,7 +88,9 @@ not a record visibility and stays text.
   reset link opens the account, so it needs the same for each body the
   target sits on, and the target's role and seats
   (`users::ensure_can_enter`, checked when the link is made and again when
-  it is used, against its maker's role then). Anyone may step down from
+  it is used, against its maker's role then). An invite is checked again the
+  same way, and either link ends when its maker is deactivated or may no
+  longer manage people (`account::usable_invite`). Anyone may step down from
   their own seat. Nobody can be locked out by this: the last active admin
   can't be demoted or deactivated, and Admin's role has everything.
 - Bodies and motions (`bodies`, `motions`, `votes`; `routes/motions.rs`).
