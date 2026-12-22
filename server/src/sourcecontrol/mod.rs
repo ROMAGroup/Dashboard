@@ -209,7 +209,7 @@ pub async fn summary(
         .call(move |c| {
             let p = visible(c, &viewer, &slug)?;
             let mut v = analyze(c, &p, Utc::now())?;
-            if matches!(viewer, Viewer::Anonymous) {
+            if !viewer.is_inside(&p) {
                 for list in ["instances", "servers"] {
                     if let Some(nodes) = v[list].as_array_mut() {
                         nodes.iter_mut().for_each(hide_person);
@@ -221,8 +221,8 @@ pub async fn summary(
         .await
 }
 
-/// Signed-out readers of a public project don't learn who works where and
-/// when: the person goes, the counts stay.
+/// Outside readers of a public project don't learn who works where and when:
+/// the person goes, the counts stay.
 fn hide_person(node: &mut Value) {
     node["person"] = Value::Null;
 }
@@ -274,7 +274,7 @@ pub async fn node(
             let mut v = node_json(n, l, &f);
             v["latest_version"] = json!(newest);
             v["history"] = json!(history);
-            if matches!(viewer, Viewer::Anonymous) {
+            if !viewer.is_inside(&p) {
                 hide_person(&mut v);
             }
             Ok(reply(&p, v))

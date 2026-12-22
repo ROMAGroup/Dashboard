@@ -92,5 +92,5 @@ They are shown, not judged: being behind is normal between pulls.
 Who can read follows the project's visibility, as for software health. On a
 public project, signed-out readers get every count and finding but not
 `person` (it comes back `null`), so the page is no public record of who works
-when. Signed-in people and read tokens see it. `--name` is shown to everyone,
+when. Signed-in people and the project's own read tokens see it. `--name` is shown to everyone,
 so don't put a person's name in it.
