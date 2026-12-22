@@ -4,12 +4,13 @@ import { Copy, Download, EllipsisVertical, KeyRound, Link2, Plus, RefreshCw, Tra
 import { api, clearCache, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { timeAgo } from "../lib/dates";
+import { canPassOn, membershipsPassable, seatsPassable } from "../lib/grants";
 import { readTheme, saveTheme, type ThemePref } from "../lib/theme";
 import { isStandalone, platform, useInstallPrompt } from "../lib/pwa";
 import type { FieldDef, FieldType, GoogleStatus, InfoType, Permission, PermissionDef, PositionDef, RoleDef, User } from "../types";
 import { Segmented } from "../components/inputs";
 import { PageHeader, Section } from "../components/Page";
-import { PermissionPicker, canPassOn } from "../components/PermissionPicker";
+import { PermissionPicker } from "../components/PermissionPicker";
 import { Avatar, Badge, Button, ConfirmButton, ErrorNote, Field, IconButton, toast } from "../components/ui";
 
 export function Settings() {
@@ -340,10 +341,7 @@ function People() {
   const roleName = (key: string) => roles.find((r) => r.key === key)?.name ?? key;
   // You can only hand out roles whose permissions your own role has.
   const grantable = (r: RoleDef) => r.permissions.every((p) => canPassOn(me, p));
-  // A reset link opens the account, so it hands over the person's seats too.
   const positions = useQuery<{ positions: PositionDef[] }>("/positions").data?.positions;
-  const seatsPassable = (u: User) =>
-    u.positions.every((h) => positions?.find((p) => p.key === h.key)?.permissions.every((p) => canPassOn(me, p)));
   const invites = useQuery<Invite[]>("/invites").data ?? [];
   const [email, setEmail] = useState("");
   const [picked, setRole] = useState("member");
@@ -457,7 +455,7 @@ function People() {
                   <td className="actions-cell">
                     {u.id !== me.id && roles.some((r) => r.key === u.role && grantable(r)) && (
                       <>
-                        {seatsPassable(u) && (
+                        {seatsPassable(me, u, positions) && (
                           <Button
                             size="sm"
                             variant="ghost"
@@ -471,7 +469,9 @@ function People() {
                             Reactivate
                           </Button>
                         ) : (
-                          <ConfirmButton label="Deactivate" confirm={`Deactivate ${u.name}? They're signed out at once.`} onConfirm={() => update(u, { disabled: true })} />
+                          membershipsPassable(me, u, positions) && (
+                            <ConfirmButton label="Deactivate" confirm={`Deactivate ${u.name}? They're signed out at once.`} onConfirm={() => update(u, { disabled: true })} />
+                          )
                         )}
                       </>
                     )}

@@ -13,6 +13,7 @@ use crate::crypto;
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
 use crate::routes::account::{clean_name, normalize_email};
+use crate::routes::positions::ensure_can_seat_all;
 
 const INVITE_DAYS: i64 = 7;
 const RESET_HOURS: i64 = 24;
@@ -127,6 +128,11 @@ pub async fn update(
                 params![name, title, role, input.disabled, id],
             )?;
             if input.disabled {
+                // It takes a voter off every body they sit on. Your own
+                // seats are yours to leave.
+                if id != user.id {
+                    ensure_can_seat_all(&tx, &user, id)?;
+                }
                 tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
                 // A deactivated account frees its seats; the terms stay in
                 // the record, each ended with the reason.
@@ -298,19 +304,7 @@ pub async fn reset_link(
         .call(move |conn| {
             let (name, role): (String, String) =
                 conn.query_row("SELECT name, role FROM users WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            // Resetting someone's password is a way into their account, so
-            // it hands over everything the account can do, seats included.
-            ensure_can_grant(conn, &user, &role)?;
-            let seats = auth::held_positions(conn, Some(id))?;
-            if !seats
-                .iter()
-                .flat_map(|(_, _, p)| auth::position_permissions(p))
-                .all(|p| user.can_pass_on(&p))
-            {
-                return Err(AppError::bad(
-                    "That person holds a position with permissions your role doesn't have, so you can't reset their password.",
-                ));
-            }
+            ensure_can_enter(conn, &user, id)?;
             let expires = ts(chrono::Utc::now() + chrono::Duration::hours(RESET_HOURS));
             conn.execute(
                 "INSERT INTO invites (token_hash, role, created_by, created_at, expires_at, reset_user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -320,6 +314,26 @@ pub async fn reset_link(
             Ok(Json(json!({ "url": format!("{origin}/invite#{token}"), "expires_at": expires })))
         })
         .await
+}
+
+/// Resetting someone's password is a way into their account, so it hands
+/// over everything the account can do: its role, its seats, and its votes on
+/// the bodies it sits on. Checked when the link is made and when it is used.
+pub fn ensure_can_enter(conn: &Connection, user: &CurrentUser, id: i64) -> AppResult<()> {
+    let role: String =
+        conn.query_row("SELECT role FROM users WHERE id = ?1", [id], |r| r.get(0))?;
+    ensure_can_grant(conn, user, &role)?;
+    let seats = auth::held_positions(conn, Some(id))?;
+    if !seats
+        .iter()
+        .flat_map(|(_, _, p)| auth::position_permissions(p))
+        .all(|p| user.can_pass_on(&p))
+    {
+        return Err(AppError::bad(
+            "That person holds a position with permissions your role doesn't have, so you can't reset their password.",
+        ));
+    }
+    ensure_can_seat_all(conn, user, id)
 }
 
 /// A role may be given (or taken away) only by someone whose own role has

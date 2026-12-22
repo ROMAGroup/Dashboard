@@ -1,9 +1,5 @@
+import { canPassOn } from "../lib/grants";
 import type { Me, Permission, PermissionDef } from "../types";
-
-/** Whether `me` may give this permission to a role, a position or a person.
- *  Only their role's count: a seat's powers can be used, not passed on. The
- *  server refuses the rest (`CurrentUser::can_pass_on`). */
-export const canPassOn = (me: Me, p: Permission) => me.role_permissions.includes(p);
 
 /** Why `me` can't give a permission, or undefined when they can. */
 export function whyNot(me: Me, p: Permission) {

@@ -15,6 +15,7 @@ use crate::activity::{self, Act};
 use crate::auth::{self, CurrentUser, PERMISSIONS};
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
+use crate::routes::motions::{TIE_BREAKER, seated_on};
 
 /// Most terms shown per position (newest first); older ones stay in the
 /// database and the history.
@@ -209,10 +210,16 @@ fn ensure_can_grant(user: &CurrentUser, perms: &[String]) -> AppResult<()> {
     }
 }
 
-/// A body's members can vote anyone into its seats, so directly putting
-/// someone on a body counts as handing out everything its seats grant,
-/// archived ones included because they can be restored.
-fn ensure_can_seat(conn: &Connection, user: &CurrentUser, body_id: Option<i64>) -> AppResult<()> {
+/// A body's members can vote anyone into its seats, so directly deciding who
+/// votes there, or how votes count, amounts to handing out everything its
+/// seats grant, archived ones included because they can be restored. Covers
+/// putting someone on or taking them off, getting into a member's account,
+/// and the body's voting rule.
+pub fn ensure_can_seat(
+    conn: &Connection,
+    user: &CurrentUser,
+    body_id: Option<i64>,
+) -> AppResult<()> {
     let Some(id) = body_id else { return Ok(()) };
     let mut stmt = conn.prepare("SELECT permissions FROM positions WHERE body_id = ?1")?;
     let stored = stmt
@@ -225,10 +232,20 @@ fn ensure_can_seat(conn: &Connection, user: &CurrentUser, body_id: Option<i64>) 
     if perms.iter().all(|p| user.can_pass_on(p)) {
         Ok(())
     } else {
-        Err(AppError::bad(
-            "A seat on that body comes with permissions your role doesn't have, so you can't put someone on it.",
-        ))
+        let name: String =
+            conn.query_row("SELECT name FROM bodies WHERE id = ?1", [id], |r| r.get(0))?;
+        Err(AppError::bad(format!(
+            "Seats on {name} come with permissions your role doesn't have, so someone whose role has them must do this."
+        )))
     }
+}
+
+/// `ensure_can_seat` for every body this person sits on now.
+pub fn ensure_can_seat_all(conn: &Connection, user: &CurrentUser, member: i64) -> AppResult<()> {
+    for body in seated_on(conn, member)? {
+        ensure_can_seat(conn, user, Some(body))?;
+    }
+    Ok(())
 }
 
 /// Nobody can change, archive or end a term in a position that grants a
@@ -418,6 +435,7 @@ pub async fn update(
             if old_body != c.body_id && held_count(conn, &key)? > 0 {
                 ensure_direct_allowed(conn, old_body)?;
                 ensure_direct_allowed(conn, c.body_id)?;
+                ensure_can_seat(conn, &user, old_body)?;
                 ensure_can_seat(conn, &user, c.body_id)?;
             }
             if c.seats < held_count(conn, &key)? {
@@ -529,6 +547,10 @@ pub async fn appoint(
             ensure_can_grant(&user, &perms)?;
             ensure_direct_allowed(conn, body_id)?;
             ensure_can_seat(conn, &user, body_id)?;
+            // The casting vote on a tie counts on every body they sit on.
+            if key == TIE_BREAKER {
+                ensure_can_seat_all(conn, &user, input.user_id)?;
+            }
             let who: Option<String> = conn
                 .query_row(
                     "SELECT name FROM users WHERE id = ?1 AND disabled = 0",
@@ -616,11 +638,14 @@ pub async fn end_term(
             let (who, holder, ends_at, ended_at) = term.ok_or(AppError::NotFound)?;
             // Anyone may step down from their own seat. Ending someone
             // else's needs governance.appoint and every permission the
-            // seat grants, and on a body with members it takes a motion.
+            // seat grants. It also takes away a voter: on a body that has
+            // voted that needs a motion, and before then a role that has
+            // every permission the body's seats grant.
             if holder != user.id {
                 user.require("governance.appoint")?;
                 ensure_holds(&user, &perms)?;
                 ensure_direct_allowed(conn, body_id)?;
+                ensure_can_seat(conn, &user, body_id)?;
             }
             let n = now();
             if ended_at.is_some() || ends_at.is_some_and(|e| e <= n) {

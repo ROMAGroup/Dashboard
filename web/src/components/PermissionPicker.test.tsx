@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { canPassOn } from "../lib/grants";
 import type { Me, Permission } from "../types";
-import { PermissionPicker, canPassOn, whyNot } from "./PermissionPicker";
+import { PermissionPicker, whyNot } from "./PermissionPicker";
 
 /** A member who runs governance through a seat. */
 const me = {

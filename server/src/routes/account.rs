@@ -16,6 +16,7 @@ use crate::auth::{self, CurrentUser};
 use crate::crypto;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
+use crate::routes::users;
 
 pub fn normalize_email(email: &str) -> AppResult<String> {
     let e = email.trim().to_lowercase();
@@ -301,12 +302,13 @@ struct InviteRow {
     email: Option<String>,
     role: String,
     reset_user_id: Option<i64>,
+    created_by: i64,
 }
 
 fn find_invite(conn: &rusqlite::Connection, token: &str) -> AppResult<Option<InviteRow>> {
     Ok(conn
         .query_row(
-            "SELECT id, email, role, reset_user_id FROM invites
+            "SELECT id, email, role, reset_user_id, created_by FROM invites
              WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
             params![crypto::hash_token(token), now()],
             |r| {
@@ -315,6 +317,7 @@ fn find_invite(conn: &rusqlite::Connection, token: &str) -> AppResult<Option<Inv
                     email: r.get(1)?,
                     role: r.get(2)?,
                     reset_user_id: r.get(3)?,
+                    created_by: r.get(4)?,
                 })
             },
         )
@@ -375,6 +378,14 @@ pub async fn accept_invite(
                 .ok_or_else(|| AppError::bad("This link has expired or was already used. Ask an admin for a new one."))?;
             let n = now();
             let user_id = if let Some(uid) = inv.reset_user_id {
+                // The person may have been given a seat since the link was
+                // made that its maker couldn't pass on.
+                let maker = auth::load_user(&tx, inv.created_by)?;
+                let gone = || AppError::bad("This link no longer works for this account. Ask an admin for a new one.");
+                users::ensure_can_enter(&tx, &maker.ok_or_else(gone)?, uid).map_err(|e| match e {
+                    AppError::BadRequest(_) => gone(),
+                    other => other,
+                })?;
                 tx.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![hash, uid])?;
                 tx.execute("DELETE FROM sessions WHERE user_id = ?1", [uid])?;
                 let name: String = tx.query_row("SELECT name FROM users WHERE id = ?1", [uid], |r| r.get(0))?;

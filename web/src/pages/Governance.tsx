@@ -3,11 +3,12 @@ import { Archive, ArchiveRestore, Landmark, Plus, UserPlus } from "lucide-react"
 import { api, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { daysUntil } from "../lib/dates";
+import { bodyPassable, positionActions } from "../lib/grants";
 import type { Body, Permission, Regulation, PermissionDef, PositionDef, RoleDef, Term } from "../types";
 import { BodiesSection, MotionsSection } from "./Motions";
 import { RegulationsSection } from "./Regulations";
 import { PageHeader, Section } from "../components/Page";
-import { PermissionPicker, canPassOn } from "../components/PermissionPicker";
+import { PermissionPicker } from "../components/PermissionPicker";
 import { Avatar, Badge, Button, ConfirmButton, Empty, ErrorNote, Field, Skeleton, toast } from "../components/ui";
 
 /** Terms ending within this many days are flagged. */
@@ -44,7 +45,7 @@ export function Governance() {
       />
       {creating && (
         <div className="inline-panel">
-          <PositionForm perms={perms} bodies={bodies} onDone={() => setCreating(false)} />
+          <PositionForm positions={positions} perms={perms} bodies={bodies} onDone={() => setCreating(false)} />
         </div>
       )}
       <MotionsSection bodies={bodies} positions={positions} regulations={regulations} />
@@ -83,24 +84,17 @@ function permLabels(keys: Permission[], perms: PermissionDef[]) {
 }
 
 function PositionItem({ p, positions, perms, bodies }: { p: PositionDef; positions: PositionDef[]; perms: PermissionDef[]; bodies: Body[] }) {
-  const { me, can, users, userName } = useApp();
+  const { me, users, userName } = useApp();
   const [editing, setEditing] = useState(false);
   const [appointing, setAppointing] = useState(false);
   const m = useMutation();
-  // Acting on a position needs every permission it grants (the server checks too).
-  const within = p.permissions.every((k) => can(k));
-  const manage = can("governance.manage") && within;
-  const canEnd = can("governance.appoint") && within && !p.archived;
-  // Saving or filling it hands those permissions on, which only a role's
-  // can be. A seat on a body also brings a say in who gets its other seats.
-  const passable = (x: PositionDef) => x.permissions.every((k) => canPassOn(me, k));
-  const appoint = can("governance.appoint") && !p.archived && passable(p) && positions.every((x) => p.body_id === null || x.body_id !== p.body_id || passable(x));
+  const may = positionActions(me, p, positions);
   const full = p.holders.length >= p.seats;
   const body = bodies.find((b) => b.id === p.body_id);
   if (editing) {
     return (
       <li className="role-item">
-        <PositionForm position={p} perms={perms} bodies={bodies} onDone={() => setEditing(false)} />
+        <PositionForm position={p} positions={positions} perms={perms} bodies={bodies} onDone={() => setEditing(false)} />
       </li>
     );
   }
@@ -115,17 +109,17 @@ function PositionItem({ p, positions, perms, bodies }: { p: PositionDef; positio
         {p.term_days && <span className="muted">{termLabel(p.term_days)}</span>}
         {body && <Badge tone="muted">Seat on {body.name}</Badge>}
         <span className="grow" />
-        {manage && passable(p) && !p.archived && (
+        {may.edit && (
           <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
             Edit
           </Button>
         )}
-        {manage && p.archived && (
+        {may.restore && (
           <Button size="sm" variant="ghost" icon={ArchiveRestore} onClick={() => m.run(() => api.post(`/positions/${p.key}/archive`, { archived: false })).then((x) => x && toast("Position restored"))}>
             Restore
           </Button>
         )}
-        {manage && !p.archived && p.holders.length === 0 && (
+        {may.archive && (
           <ConfirmButton
             label="Archive"
             icon={Archive}
@@ -139,11 +133,11 @@ function PositionItem({ p, positions, perms, bodies }: { p: PositionDef; positio
       {p.holders.length > 0 && (
         <ul className="holders">
           {p.holders.map((t) => (
-            <HolderRow key={t.id} position={p} term={t} name={userName(t.user_id)} canEnd={canEnd} self={t.user_id === me.id} />
+            <HolderRow key={t.id} position={p} term={t} name={userName(t.user_id)} canEnd={may.end} self={t.user_id === me.id} />
           ))}
         </ul>
       )}
-      {appoint && !full && !appointing && (
+      {may.appoint && !full && !appointing && (
         <div>
           <Button size="sm" icon={UserPlus} onClick={() => setAppointing(true)}>
             Appoint someone
@@ -275,7 +269,7 @@ function AppointForm({ position, candidates, onDone }: { position: PositionDef; 
   );
 }
 
-function PositionForm({ position, perms, bodies, onDone }: { position?: PositionDef; perms: PermissionDef[]; bodies: Body[]; onDone: () => void }) {
+function PositionForm({ position, positions, perms, bodies, onDone }: { position?: PositionDef; positions: PositionDef[]; perms: PermissionDef[]; bodies: Body[]; onDone: () => void }) {
   const { me } = useApp();
   const [bodyId, setBodyId] = useState(position?.body_id ? String(position.body_id) : "");
   const [name, setName] = useState(position?.name ?? "");
@@ -283,6 +277,9 @@ function PositionForm({ position, perms, bodies, onDone }: { position?: Position
   const [seats, setSeats] = useState(String(position?.seats ?? 1));
   const [term, setTerm] = useState(position?.term_days ? String(position.term_days) : "");
   const [chosen, setChosen] = useState<Permission[]>(position?.permissions ?? []);
+  // Moving a held seat puts its holders on a body or takes them off one.
+  const held = !!position?.holders.length;
+  const stuck = held && !bodyPassable(me, position.body_id, positions);
   const m = useMutation();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -319,11 +316,11 @@ function PositionForm({ position, perms, bodies, onDone }: { position?: Position
         </Field>
       </div>
       {bodies.length > 0 && (
-        <Field label="Seat on a body" hint="Holders become members of the body and vote on its motions. Once it has voted, its seats change by motion.">
+        <Field label="Seat on a body" hint={stuck ? "Someone holds this seat, and other seats on its body give more than your role allows, so you can't move it." : "Holders become members of the body and vote on its motions. Once it has voted, its seats change by motion."}>
           {(id) => (
-            <select id={id} value={bodyId} onChange={(e) => setBodyId(e.target.value)}>
+            <select id={id} value={bodyId} disabled={stuck} onChange={(e) => setBodyId(e.target.value)}>
               <option value="">Not part of a body</option>
-              {bodies.map((b) => (
+              {bodies.filter((b) => !held || b.id === position.body_id || bodyPassable(me, b.id, positions)).map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
                 </option>
