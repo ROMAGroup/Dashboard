@@ -3,6 +3,7 @@ import { Gavel, Plus, Users } from "lucide-react";
 import { api, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { daysUntil } from "../lib/dates";
+import { bodyPassable } from "../lib/grants";
 import type { Body, Motion, MotionKind, PositionDef, Regulation, VoteChoice } from "../types";
 import { Markdown } from "../components/Markdown";
 import { Changes } from "./Regulations";
@@ -388,7 +389,7 @@ function MotionForm({ bodies, allBodies, positions, regulations, onDone }: { bod
 }
 
 export function BodiesSection({ bodies, positions, loading }: { bodies: Body[]; positions: PositionDef[]; loading: boolean }) {
-  const { can, userName } = useApp();
+  const { me, can, userName } = useApp();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
   return (
@@ -405,7 +406,7 @@ export function BodiesSection({ bodies, positions, loading }: { bodies: Body[]; 
     >
       {creating && (
         <div className="inline-panel">
-          <BodyForm bodies={bodies} onDone={() => setCreating(false)} />
+          <BodyForm bodies={bodies} locked={false} onDone={() => setCreating(false)} />
         </div>
       )}
       {loading ? (
@@ -419,7 +420,7 @@ export function BodiesSection({ bodies, positions, loading }: { bodies: Body[]; 
           {bodyTree(bodies).map(({ body: b, depth }) =>
             editing === b.id ? (
               <li key={b.id} className="role-item">
-                <BodyForm body={b} bodies={bodies} onDone={() => setEditing(null)} />
+                <BodyForm body={b} bodies={bodies} locked={!bodyPassable(me, b.id, positions)} onDone={() => setEditing(null)} />
               </li>
             ) : (
               <li key={b.id} className={`role-item body-depth-${Math.min(depth, 3)}`}>
@@ -454,7 +455,8 @@ export function BodiesSection({ bodies, positions, loading }: { bodies: Body[]; 
   );
 }
 
-function BodyForm({ body, bodies, onDone }: { body?: Body; bodies: Body[]; onDone: () => void }) {
+/** `locked`: its seats give more than this person's role, so its voting rule isn't theirs to change. */
+function BodyForm({ body, bodies, locked, onDone }: { body?: Body; bodies: Body[]; locked: boolean; onDone: () => void }) {
   const [name, setName] = useState(body?.name ?? "");
   const [kind, setKind] = useState<Body["kind"]>(body?.kind ?? "board");
   const [description, setDescription] = useState(body?.description ?? "");
@@ -505,13 +507,13 @@ function BodyForm({ body, bodies, onDone }: { body?: Body; bodies: Body[]; onDon
       </Field>
       <div className="row-3">
         <Field label="Quorum %" hint="Share of members who must vote.">
-          {(id) => <input id={id} type="number" inputMode="numeric" min={1} max={100} required value={quorum} onChange={(e) => setQuorum(e.target.value)} />}
+          {(id) => <input id={id} type="number" inputMode="numeric" min={1} max={100} required disabled={locked} value={quorum} onChange={(e) => setQuorum(e.target.value)} />}
         </Field>
         <Field label="Yes needed %" hint="50 means more yes than no.">
-          {(id) => <input id={id} type="number" inputMode="numeric" min={50} max={100} required value={threshold} onChange={(e) => setThreshold(e.target.value)} />}
+          {(id) => <input id={id} type="number" inputMode="numeric" min={50} max={100} required disabled={locked} value={threshold} onChange={(e) => setThreshold(e.target.value)} />}
         </Field>
         <Field label="Days to vote">
-          {(id) => <input id={id} type="number" inputMode="numeric" min={1} max={60} required value={windowDays} onChange={(e) => setWindowDays(e.target.value)} />}
+          {(id) => <input id={id} type="number" inputMode="numeric" min={1} max={60} required disabled={locked} value={windowDays} onChange={(e) => setWindowDays(e.target.value)} />}
         </Field>
       </div>
       <div className="row-2">
@@ -528,10 +530,14 @@ function BodyForm({ body, bodies, onDone }: { body?: Body; bodies: Body[]; onDon
           )}
         </Field>
         <Field label="Yes needed for regulations %" hint="Its own process for adopting, changing or repealing one. 67 is two thirds.">
-          {(id) => <input id={id} type="number" inputMode="numeric" min={50} max={100} required value={regThreshold} onChange={(e) => setRegThreshold(e.target.value)} />}
+          {(id) => <input id={id} type="number" inputMode="numeric" min={50} max={100} required disabled={locked} value={regThreshold} onChange={(e) => setRegThreshold(e.target.value)} />}
         </Field>
       </div>
-      <p className="muted">Changes apply to motions opened from now on. Open motions keep the rule they opened with.</p>
+      <p className="muted">
+        {locked
+          ? "Seats on this body give permissions your role doesn't have, so you can't change how it votes."
+          : "Changes apply to motions opened from now on. Open motions keep the rule they opened with."}
+      </p>
       <ErrorNote>{m.error}</ErrorNote>
       <div className="form-actions">
         <Button type="submit" variant="primary" busy={m.busy}>

@@ -99,12 +99,13 @@ fn clean(input: &RoleInput) -> AppResult<(String, String, Vec<String>)> {
     Ok((name, description, perms))
 }
 
-fn ensure_holds(user: &CurrentUser, perms: &[String]) -> AppResult<()> {
-    if perms.iter().all(|p| user.can(p)) {
+/// Only a role's own permissions count, not a position's (`can_pass_on`).
+fn ensure_can_grant(user: &CurrentUser, perms: &[String]) -> AppResult<()> {
+    if perms.iter().all(|p| user.can_pass_on(p)) {
         Ok(())
     } else {
         Err(AppError::bad(
-            "You can only give a role permissions you have yourself.",
+            "You can only work with roles whose permissions your own role has. Ones you hold through a position don't count.",
         ))
     }
 }
@@ -130,7 +131,7 @@ pub async fn create(
 ) -> AppResult<Json<Value>> {
     user.require("people.manage")?;
     let (name, description, perms) = clean(&input)?;
-    ensure_holds(&user, &perms)?;
+    ensure_can_grant(&user, &perms)?;
     state
         .db
         .call(move |conn| {
@@ -172,7 +173,7 @@ pub async fn update(
         return Err(AppError::bad("The Admin role always has every permission."));
     }
     let (name, description, perms) = clean(&input)?;
-    ensure_holds(&user, &perms)?;
+    ensure_can_grant(&user, &perms)?;
     state
         .db
         .call(move |conn| {
@@ -185,7 +186,7 @@ pub async fn update(
                 .optional()?
                 .ok_or(AppError::NotFound)?;
             // Can't weaken a role that is more powerful than you, either.
-            ensure_holds(&user, &auth::role_permissions(&key, &stored))?;
+            ensure_can_grant(&user, &auth::role_permissions(&key, &stored))?;
             let name = if builtin { old_name } else { name };
             let tx = conn.transaction()?;
             tx.execute(
@@ -234,7 +235,7 @@ pub async fn remove(
             if builtin {
                 return Err(AppError::bad("Built-in roles can't be deleted."));
             }
-            ensure_holds(&user, &auth::role_permissions(&key, &stored))?;
+            ensure_can_grant(&user, &auth::role_permissions(&key, &stored))?;
             let users: i64 =
                 conn.query_row("SELECT COUNT(*) FROM users WHERE role = ?1", [&key], |r| {
                     r.get(0)

@@ -2294,3 +2294,824 @@ async fn issue_44_a_voting_body_cant_be_put_under_a_new_body_directly() {
         r.text
     );
 }
+
+#[tokio::test]
+async fn powers_held_through_a_seat_can_be_used_but_not_passed_on() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
+    let mut a = admin(&app).await;
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut remy = invite(&mut a, "viewer", "Remy", "remy@studio.example").await;
+    let remy_id = me(&mut remy).await["id"].as_i64().unwrap();
+    let mut kit = invite(&mut a, "viewer", "Kit", "kit@studio.example").await;
+    let kit_id = me(&mut kit).await["id"].as_i64().unwrap();
+    let ok = |r: Res| assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let refused = |r: Res| {
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+        assert!(
+            r.text.contains("your role") || r.text.contains("your own role"),
+            "refused for another reason: {}",
+            r.text
+        );
+    };
+    let powers = json!(["people.manage", "governance.manage", "governance.appoint"]);
+
+    // The admin sets up: a one-year chair, a deputy seat, an HR role, and a
+    // council that hasn't voted yet, one of whose seats grants something.
+    ok(a.post(
+        "/api/positions",
+        json!({ "name": "Chair", "term_days": 365, "permissions": powers }),
+    )
+    .await);
+    ok(a.post(
+        "/api/positions",
+        json!({ "name": "Deputy", "permissions": ["governance.appoint"], "seats": 2 }),
+    )
+    .await);
+    ok(a.post(
+        "/api/roles",
+        json!({ "name": "HR", "permissions": ["people.manage"] }),
+    )
+    .await);
+    let council = id_of(
+        &a.post(
+            "/api/bodies",
+            json!({ "name": "Council", "kind": "council" }),
+        )
+        .await,
+    );
+    ok(a.post(
+        "/api/positions",
+        json!({ "name": "Council chair", "body_id": council, "permissions": ["governance.manage"] }),
+    )
+    .await);
+    ok(a.post(
+        "/api/positions",
+        json!({ "name": "Council member", "body_id": council, "seats": 3 }),
+    )
+    .await);
+    let deputy_term = id_of(
+        &a.post("/api/positions/deputy/terms", json!({ "user_id": kit_id }))
+            .await,
+    );
+    ok(
+        a.post("/api/positions/chair/terms", json!({ "user_id": jun_id }))
+            .await,
+    );
+
+    // The API tells the app which powers can be passed on: the role's.
+    let who = me(&mut jun).await;
+    let has = |list: &str, p: &str| who[list].as_array().unwrap().iter().any(|x| x == p);
+    assert!(has("permissions", "governance.manage"));
+    assert!(!has("role_permissions", "governance.manage"));
+    assert!(has("role_permissions", "entries.create"));
+
+    // Positions: not a new one...
+    refused(
+        jun.post(
+            "/api/positions",
+            json!({ "name": "Shadow chair", "permissions": powers }),
+        )
+        .await,
+    );
+    // ...not an old one made stronger, though anything the role has is fine...
+    ok(jun
+        .post(
+            "/api/positions",
+            json!({ "name": "Helper", "seats": 3, "permissions": ["entries.create"] }),
+        )
+        .await);
+    refused(
+        jun.put(
+            "/api/positions/helper",
+            json!({ "name": "Helper", "seats": 3, "permissions": ["entries.create", "governance.manage"] }),
+        )
+        .await,
+    );
+    // ...not the chair's own seat with its term limit taken off...
+    refused(
+        jun.put(
+            "/api/positions/chair",
+            json!({ "name": "Chair", "seats": 2, "permissions": powers }),
+        )
+        .await,
+    );
+    // ...and not by putting someone in a seat the admin made.
+    refused(
+        jun.post("/api/positions/deputy/terms", json!({ "user_id": remy_id }))
+            .await,
+    );
+    ok(jun
+        .post("/api/positions/helper/terms", json!({ "user_id": jun_id }))
+        .await);
+
+    // Bodies: a member could vote anyone into the council's chair, so Jun
+    // can't put anyone on it, directly or by moving a held seat there.
+    refused(
+        jun.post(
+            "/api/positions/council-member/terms",
+            json!({ "user_id": jun_id }),
+        )
+        .await,
+    );
+    refused(
+        jun.put(
+            "/api/positions/helper",
+            json!({ "name": "Helper", "seats": 3, "permissions": ["entries.create"], "body_id": council }),
+        )
+        .await,
+    );
+    ok(a.post(
+        "/api/positions/council-member/terms",
+        json!({ "user_id": jun_id }),
+    )
+    .await);
+    let club = id_of(
+        &jun.post(
+            "/api/bodies",
+            json!({ "name": "Film club", "kind": "committee" }),
+        )
+        .await,
+    );
+    ok(jun
+        .put(
+            "/api/positions/helper",
+            json!({ "name": "Helper", "seats": 3, "permissions": ["entries.create"], "body_id": club }),
+        )
+        .await);
+    ok(jun
+        .post("/api/positions/helper/terms", json!({ "user_id": remy_id }))
+        .await);
+
+    // Roles: not a new one, a stronger old one, or a change to or removal
+    // of one that has the power.
+    refused(
+        jun.post(
+            "/api/roles",
+            json!({ "name": "Shadow", "permissions": ["people.manage"] }),
+        )
+        .await,
+    );
+    ok(jun
+        .post(
+            "/api/roles",
+            json!({ "name": "Writer", "permissions": ["entries.create"] }),
+        )
+        .await);
+    refused(
+        jun.put(
+            "/api/roles/writer",
+            json!({ "name": "Writer", "permissions": ["entries.create", "people.manage"] }),
+        )
+        .await,
+    );
+    refused(
+        jun.put("/api/roles/hr", json!({ "name": "HR", "permissions": [] }))
+            .await,
+    );
+    refused(jun.delete("/api/roles/hr").await);
+
+    // People: not by giving the role (to themselves or in an invite), by
+    // taking it away, or by getting into an account that has the power by
+    // role or by seat.
+    refused(
+        jun.put(
+            &format!("/api/users/{jun_id}"),
+            json!({ "name": "Jun", "role": "hr", "disabled": false }),
+        )
+        .await,
+    );
+    refused(jun.post("/api/invites", json!({ "role": "hr" })).await);
+    refused(
+        jun.post(&format!("/api/users/{kit_id}/reset-link"), json!({}))
+            .await,
+    );
+    ok(jun
+        .post(&format!("/api/users/{remy_id}/reset-link"), json!({}))
+        .await);
+    ok(jun
+        .put(
+            &format!("/api/users/{remy_id}"),
+            json!({ "name": "Remy", "role": "writer", "disabled": false }),
+        )
+        .await);
+    ok(a.put(
+        &format!("/api/users/{remy_id}"),
+        json!({ "name": "Remy", "role": "hr", "disabled": false }),
+    )
+    .await);
+    refused(
+        jun.put(
+            &format!("/api/users/{remy_id}"),
+            json!({ "name": "Remy", "role": "viewer", "disabled": false }),
+        )
+        .await,
+    );
+    refused(
+        jun.post(&format!("/api/users/{remy_id}/reset-link"), json!({}))
+            .await,
+    );
+
+    // Using the powers still works, also on seats that grant them.
+    ok(jun
+        .post(
+            &format!("/api/positions/deputy/terms/{deputy_term}/end"),
+            json!({ "reason": "Done" }),
+        )
+        .await);
+    ok(jun
+        .post("/api/positions/deputy/archive", json!({ "archived": true }))
+        .await);
+
+    // When the term runs out, nothing of the chair's is left with Jun.
+    state
+        .db
+        .call(|c| {
+            c.execute(
+                "UPDATE position_terms SET ends_at = '2000-01-01T00:00:00Z' WHERE position_key = 'chair'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let left = me(&mut jun).await["permissions"].to_string();
+    for p in powers.as_array().unwrap() {
+        assert!(!left.contains(p.as_str().unwrap()), "{p} in {left}");
+    }
+
+    // That can't lock the studio out: there is always an active admin,
+    // whose role can pass on everything.
+    let admin_id = me(&mut a).await["id"].as_i64().unwrap();
+    assert_eq!(
+        a.put(
+            &format!("/api/users/{admin_id}"),
+            json!({ "name": "Avery", "role": "member", "disabled": false }),
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    ok(
+        a.post("/api/positions/chair/terms", json!({ "user_id": kit_id }))
+            .await,
+    );
+}
+
+/// Jun is a member whose one-year Chair seat manages people and positions.
+/// She must not turn that into a lasting seat on the council, which grants
+/// more, by getting its voters' votes, taking them off, or bending its rule.
+#[tokio::test]
+async fn a_seats_powers_cant_capture_a_body_that_grants_more() {
+    let mut kept = vec![];
+    for route in [
+        "reset link",
+        "earlier reset link",
+        "end term",
+        "move seat off",
+        "deactivate",
+        "voting rule",
+        "casting vote",
+    ] {
+        let state = AppState::new(Config::for_tests()).unwrap();
+        let app = router(state.clone());
+        let mut a = admin(&app).await;
+        let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+        let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+        let mut remy = invite(&mut a, "viewer", "Remy", "remy@studio.example").await;
+        let remy_id = me(&mut remy).await["id"].as_i64().unwrap();
+        let powers = json!(["people.manage", "governance.manage", "governance.appoint"]);
+        a.post(
+            "/api/positions",
+            json!({ "name": "Chair", "term_days": 365, "permissions": powers }),
+        )
+        .await;
+        let b = id_of(
+            &a.post(
+                "/api/bodies",
+                json!({ "name": "Council", "kind": "council" }),
+            )
+            .await,
+        );
+        a.post(
+            "/api/positions",
+            json!({ "name": "Council chair", "body_id": b, "permissions": ["governance.manage"] }),
+        )
+        .await;
+        for name in ["Council member", "Council guest"] {
+            a.post(
+                "/api/positions",
+                json!({ "name": name, "body_id": b, "seats": 3 }),
+            )
+            .await;
+        }
+        a.post("/api/positions/chair/terms", json!({ "user_id": jun_id }))
+            .await;
+        let reset = format!("/api/users/{remy_id}/reset-link");
+        let early = if route == "earlier reset link" {
+            jun.post(&reset, json!({})).await.body["url"].clone()
+        } else {
+            Value::Null
+        };
+        let seat = "/api/positions/council-guest/terms";
+        let term = id_of(&a.post(seat, json!({ "user_id": remy_id })).await);
+        if !route.contains("reset link") {
+            a.post(
+                "/api/positions/council-member/terms",
+                json!({ "user_id": jun_id }),
+            )
+            .await;
+        }
+
+        // Jun, by her seat only, tries to take the council over...
+        let council = |quorum: i64, days: i64| json!({ "name": "Council", "kind": "council", "quorum_pct": quorum, "window_days": days });
+        let mut voter = Client::new(&app);
+        let r = match route {
+            "reset link" => jun.post(&reset, json!({})).await,
+            "earlier reset link" => {
+                let token = early.as_str().unwrap().split('#').nth(1).unwrap();
+                voter
+                    .post(
+                        "/api/invites/accept",
+                        json!({ "token": token, "password": PW }),
+                    )
+                    .await
+            }
+            "end term" => jun.post(&format!("{seat}/{term}/end"), json!({})).await,
+            "move seat off" => {
+                jun.put(
+                    "/api/positions/council-guest",
+                    json!({ "name": "Council guest", "seats": 3 }),
+                )
+                .await
+            }
+            "deactivate" => {
+                jun.put(
+                    &format!("/api/users/{remy_id}"),
+                    json!({ "name": "Remy", "role": "viewer", "disabled": true }),
+                )
+                .await
+            }
+            "voting rule" => jun.put(&format!("/api/bodies/{b}"), council(1, 1)).await,
+            _ => {
+                jun.post(
+                    "/api/positions/studio-lead/terms",
+                    json!({ "user_id": jun_id }),
+                )
+                .await
+            }
+        };
+        if r.status != StatusCode::OK {
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{route}: {}", r.text);
+            // Whoever uses a link isn't told whose seats stopped it.
+            let why = if route == "earlier reset link" {
+                "This link no longer works"
+            } else {
+                "Seats on Council come with permissions your role"
+            };
+            assert!(
+                r.text.contains(why),
+                "{route} refused for another reason: {}",
+                r.text
+            );
+            continue;
+        }
+
+        // ...and elects herself to its open-ended chair.
+        if route == "reset link" {
+            let token = r.body["url"].as_str().unwrap().split('#').nth(1).unwrap();
+            voter
+                .post(
+                    "/api/invites/accept",
+                    json!({ "token": token, "password": PW }),
+                )
+                .await;
+        }
+        let c = if route.contains("reset link") {
+            &mut voter
+        } else {
+            &mut jun
+        };
+        let m = c
+            .post(
+                "/api/motions",
+                json!({ "body_id": b, "title": "Chair", "kind": "appoint", "position_key": "council-chair", "user_id": jun_id, "open": true }),
+            )
+            .await;
+        let vote = format!("/api/motions/{}/vote", id_of(&m));
+        c.post(&vote, json!({ "choice": "yes" })).await;
+        if route == "casting vote" {
+            remy.post(&vote, json!({ "choice": "no" })).await;
+        }
+        state
+            .db
+            .call(|c| {
+                c.execute("UPDATE motions SET closes_at = '2000-01-01T00:00:00Z'", [])?;
+                c.execute(
+                    "UPDATE position_terms SET ends_at = '2000-01-01T00:00:00Z' WHERE position_key = 'chair'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        jun.get("/api/motions").await; // settles
+        assert!(
+            me(&mut jun).await["permissions"]
+                .to_string()
+                .contains("governance.manage"),
+            "{route} got through, but this test's capture no longer works"
+        );
+        kept.push(route);
+    }
+    assert!(
+        kept.is_empty(),
+        "kept governance.manage past the term by: {kept:?}"
+    );
+}
+
+/// What the rule above must leave alone.
+#[tokio::test]
+async fn guarding_a_body_leaves_ordinary_changes_alone() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let ok = |r: Res| assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut remy = invite(&mut a, "viewer", "Remy", "remy@studio.example").await;
+    let remy_id = me(&mut remy).await["id"].as_i64().unwrap();
+    let mut kit = invite(&mut a, "viewer", "Kit", "kit@studio.example").await;
+    let kit_id = me(&mut kit).await["id"].as_i64().unwrap();
+    ok(a.post(
+        "/api/positions",
+        json!({ "name": "Chair", "permissions": ["people.manage", "governance.manage", "governance.appoint"] }),
+    )
+    .await);
+    let mut bodies = vec![];
+    for (name, perms) in [
+        ("Council", json!(["governance.manage"])),
+        ("Film club", json!([])),
+    ] {
+        let b = id_of(
+            &a.post("/api/bodies", json!({ "name": name, "kind": "committee" }))
+                .await,
+        );
+        ok(a.post(
+            "/api/positions",
+            json!({ "name": format!("{name} head"), "body_id": b, "permissions": perms }),
+        )
+        .await);
+        ok(a.post(
+            "/api/positions",
+            json!({ "name": format!("{name} seat"), "body_id": b, "seats": 9 }),
+        )
+        .await);
+        bodies.push(b);
+    }
+    let council_seat = "/api/positions/council-seat/terms";
+    let mine = id_of(&a.post(council_seat, json!({ "user_id": jun_id })).await);
+    let remys = id_of(&a.post(council_seat, json!({ "user_id": remy_id })).await);
+    ok(
+        a.post("/api/positions/chair/terms", json!({ "user_id": jun_id }))
+            .await,
+    );
+
+    // A body whose seats grant nothing more is Jun's to run.
+    let club_seat = "/api/positions/film-club-seat/terms";
+    let kits = id_of(&jun.post(club_seat, json!({ "user_id": kit_id })).await);
+    ok(jun
+        .put(
+            &format!("/api/bodies/{}", bodies[1]),
+            json!({ "name": "Film club", "kind": "committee", "quorum_pct": 10 }),
+        )
+        .await);
+    ok(jun
+        .post(&format!("/api/users/{kit_id}/reset-link"), json!({}))
+        .await);
+    ok(jun
+        .post(&format!("{club_seat}/{kits}/end"), json!({}))
+        .await);
+
+    // On the council: its name, a member's details, and her own seat.
+    ok(jun
+        .put(
+            &format!("/api/bodies/{}", bodies[0]),
+            json!({ "name": "Council", "kind": "council", "description": "Decides" }),
+        )
+        .await);
+    ok(jun
+        .put(
+            &format!("/api/users/{remy_id}"),
+            json!({ "name": "Remy R", "role": "viewer", "disabled": false }),
+        )
+        .await);
+    ok(jun
+        .post(&format!("{council_seat}/{mine}/end"), json!({}))
+        .await);
+    ok(a.post(council_seat, json!({ "user_id": jun_id })).await);
+
+    // Someone who has left it can be deactivated; so can your own account.
+    let kits = id_of(&a.post(council_seat, json!({ "user_id": kit_id })).await);
+    ok(a.post(&format!("{council_seat}/{kits}/end"), json!({}))
+        .await);
+    let mut lou = invite(&mut a, "viewer", "Lou", "lou@studio.example").await;
+    let lou_id = me(&mut lou).await["id"].as_i64().unwrap();
+    let lous_link = jun
+        .post(&format!("/api/users/{lou_id}/reset-link"), json!({}))
+        .await;
+    ok(jun
+        .put(
+            &format!("/api/users/{kit_id}"),
+            json!({ "name": "Kit", "role": "viewer", "disabled": true }),
+        )
+        .await);
+    ok(jun
+        .put(
+            &format!("/api/users/{jun_id}"),
+            json!({ "name": "Jun", "role": "member", "disabled": true }),
+        )
+        .await);
+
+    // Then the reset links she made stop working too.
+    let token = lous_link.body["url"].as_str().unwrap().split('#').nth(1);
+    let r = Client::new(&app)
+        .post(
+            "/api/invites/accept",
+            json!({ "token": token, "password": PW }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.text.contains("no longer works"), "{}", r.text);
+
+    // An admin can do all of it.
+    ok(a.put(
+        &format!("/api/bodies/{}", bodies[0]),
+        json!({ "name": "Council", "kind": "council", "quorum_pct": 80 }),
+    )
+    .await);
+    let link = a
+        .post(&format!("/api/users/{remy_id}/reset-link"), json!({}))
+        .await;
+    let token = link.body["url"].as_str().unwrap().split('#').nth(1);
+    ok(Client::new(&app)
+        .post(
+            "/api/invites/accept",
+            json!({ "token": token, "password": PW }),
+        )
+        .await);
+    ok(a.post(&format!("{council_seat}/{remys}/end"), json!({}))
+        .await);
+    ok(a.post(council_seat, json!({ "user_id": remy_id })).await);
+    ok(a.put(
+        &format!("/api/users/{remy_id}"),
+        json!({ "name": "Remy", "role": "viewer", "disabled": true }),
+    )
+    .await);
+}
+
+#[tokio::test]
+async fn an_archived_seats_powers_still_guard_its_body() {
+    let app = app();
+    let mut a = admin(&app).await;
+    let mut jun = invite(&mut a, "member", "Jun", "jun@studio.example").await;
+    let id = me(&mut jun).await["id"].as_i64().unwrap();
+    let b = id_of(
+        &a.post(
+            "/api/bodies",
+            json!({ "name": "Council", "kind": "council" }),
+        )
+        .await,
+    );
+    a.post(
+        "/api/positions",
+        json!({ "name": "Chair", "permissions": ["governance.manage", "governance.appoint"] }),
+    )
+    .await;
+    a.post(
+        "/api/positions",
+        json!({ "name": "Head", "body_id": b, "permissions": ["governance.manage"] }),
+    )
+    .await;
+    a.post("/api/positions", json!({ "name": "Seat", "body_id": b }))
+        .await;
+    assert_eq!(
+        a.post("/api/positions/head/archive", json!({ "archived": true }))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    a.post("/api/positions/chair/terms", json!({ "user_id": id }))
+        .await;
+    let r = jun
+        .post("/api/positions/seat/terms", json!({ "user_id": id }))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.text.contains("your role"), "{}", r.text);
+}
+
+/// The studio, Jun with a one-year Chair seat, and a council whose open-ended
+/// chair seat grants more than Jun's role has. `council` sits on it.
+struct Council {
+    admin: Client,
+    jun: Client,
+    jun_id: i64,
+    other: Client,
+    council: i64,
+}
+
+async fn council_with(app: &axum::Router, jun_sits: bool) -> Council {
+    let mut admin = admin(app).await;
+    let mut jun = invite(&mut admin, "member", "Jun", "jun@studio.example").await;
+    let jun_id = me(&mut jun).await["id"].as_i64().unwrap();
+    let mut other = invite(&mut admin, "viewer", "Remy", "remy@studio.example").await;
+    let other_id = me(&mut other).await["id"].as_i64().unwrap();
+    admin.post("/api/positions", json!({ "name": "Chair", "term_days": 365, "permissions": ["governance.manage", "governance.appoint"] })).await;
+    let council = id_of(
+        &admin
+            .post(
+                "/api/bodies",
+                json!({ "name": "Council", "kind": "council" }),
+            )
+            .await,
+    );
+    admin.post("/api/positions", json!({ "name": "Council chair", "body_id": council, "permissions": ["governance.manage"] })).await;
+    admin
+        .post(
+            "/api/positions",
+            json!({ "name": "Council member", "body_id": council, "seats": 3 }),
+        )
+        .await;
+    let mut seated = vec![other_id];
+    if jun_sits {
+        seated.push(jun_id);
+    }
+    for id in seated {
+        let r = admin
+            .post(
+                "/api/positions/council-member/terms",
+                json!({ "user_id": id }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+    admin
+        .post("/api/positions/chair/terms", json!({ "user_id": jun_id }))
+        .await;
+    Council {
+        admin,
+        jun,
+        jun_id,
+        other,
+        council,
+    }
+}
+
+/// A vote on Jun's own committee can't put her on the council by filling a
+/// seat she moves there while the vote is open (review of #61).
+#[tokio::test]
+async fn a_seat_that_moved_isnt_filled_by_the_old_bodys_vote() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let Council {
+        mut jun,
+        jun_id,
+        council,
+        ..
+    } = council_with(&app, false).await;
+    let club = id_of(
+        &jun.post(
+            "/api/bodies",
+            json!({ "name": "Club", "kind": "committee" }),
+        )
+        .await,
+    );
+    for name in ["Club head", "Club seat"] {
+        jun.post("/api/positions", json!({ "name": name, "body_id": club }))
+            .await;
+    }
+    jun.post(
+        "/api/positions/club-head/terms",
+        json!({ "user_id": jun_id }),
+    )
+    .await;
+    let m = id_of(&jun.post("/api/motions", json!({ "body_id": club, "title": "Seat", "kind": "appoint", "position_key": "club-seat", "user_id": jun_id, "open": true })).await);
+    let r = jun
+        .put(
+            "/api/positions/club-seat",
+            json!({ "name": "Club seat", "body_id": council }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = jun
+        .post(
+            &format!("/api/motions/{m}/vote"),
+            json!({ "choice": "yes" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let motions = jun.get("/api/motions").await.body;
+    assert!(
+        motions["motions"][0]["outcome"]
+            .as_str()
+            .unwrap()
+            .contains("the seat moved to another body"),
+        "{}",
+        motions["motions"][0]
+    );
+    let bodies = jun.get("/api/bodies").await.body;
+    let c = bodies["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == council)
+        .unwrap()
+        .clone();
+    assert!(
+        !c["members"].as_array().unwrap().contains(&json!(jun_id)),
+        "{c}"
+    );
+}
+
+/// The studio lead's vote breaks ties on every body they sit on, whenever
+/// they join it. So choosing the lead, or moving that seat to a body that
+/// would elect them, needs a role with everything every body's seats give:
+/// not sitting on the council right now is no way round (review of #61).
+#[tokio::test]
+async fn choosing_the_studio_lead_needs_a_role_that_could_fill_every_body() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let Council {
+        mut admin,
+        mut jun,
+        jun_id,
+        mut other,
+        ..
+    } = council_with(&app, true).await;
+    let lead = json!({ "user_id": jun_id });
+    let r = jun
+        .post("/api/positions/studio-lead/terms", lead.clone())
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "while seated: {}",
+        r.text
+    );
+    // Stepping down first doesn't help: her earlier vote would still count.
+    let terms = jun.get("/api/positions").await.body;
+    let term = terms["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "council-member")
+        .unwrap()["holders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["user_id"] == jun_id)
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let r = jun
+        .post(
+            &format!("/api/positions/council-member/terms/{term}/end"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = jun
+        .post("/api/positions/studio-lead/terms", lead.clone())
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "after stepping down: {}",
+        r.text
+    );
+    // Nor does a committee of her own that would elect her.
+    let club = id_of(
+        &jun.post(
+            "/api/bodies",
+            json!({ "name": "Club", "kind": "committee" }),
+        )
+        .await,
+    );
+    let moved = json!({ "name": "Studio lead", "body_id": club });
+    let r = jun.put("/api/positions/studio-lead", moved.clone()).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    // Renaming the seat in place is still hers to do, and an admin may do all of it.
+    let r = jun
+        .put(
+            "/api/positions/studio-lead",
+            json!({ "name": "Studio lead", "description": "Has the final say." }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = other
+        .post("/api/positions/studio-lead/terms", lead.clone())
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    let r = admin.post("/api/positions/studio-lead/terms", lead).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = admin.put("/api/positions/studio-lead", moved).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}

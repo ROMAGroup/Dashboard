@@ -4,11 +4,13 @@ import { Copy, Download, EllipsisVertical, KeyRound, Link2, Plus, RefreshCw, Tra
 import { api, clearCache, useMutation, useQuery } from "../api";
 import { useApp } from "../context";
 import { timeAgo } from "../lib/dates";
+import { canPassOn, membershipsPassable, seatsPassable } from "../lib/grants";
 import { readTheme, saveTheme, type ThemePref } from "../lib/theme";
 import { isStandalone, platform, useInstallPrompt } from "../lib/pwa";
-import type { FieldDef, FieldType, GoogleStatus, InfoType, Permission, PermissionDef, RoleDef, User } from "../types";
+import type { FieldDef, FieldType, GoogleStatus, InfoType, Permission, PermissionDef, PositionDef, RoleDef, User } from "../types";
 import { Segmented } from "../components/inputs";
 import { PageHeader, Section } from "../components/Page";
+import { PermissionPicker } from "../components/PermissionPicker";
 import { Avatar, Badge, Button, ConfirmButton, ErrorNote, Field, IconButton, toast } from "../components/ui";
 
 export function Settings() {
@@ -332,16 +334,19 @@ interface Invite {
 }
 
 function People() {
-  const { me, can } = useApp();
+  const { me } = useApp();
   const users = useQuery<User[]>("/users").data ?? [];
   const roleData = useQuery<{ roles: RoleDef[] }>("/roles").data;
   const roles = roleData?.roles ?? [];
   const roleName = (key: string) => roles.find((r) => r.key === key)?.name ?? key;
-  // You can only hand out roles whose permissions you hold yourself.
-  const grantable = (r: RoleDef) => r.permissions.every((p) => can(p));
+  // You can only hand out roles whose permissions your own role has.
+  const grantable = (r: RoleDef) => r.permissions.every((p) => canPassOn(me, p));
+  const positions = useQuery<{ positions: PositionDef[] }>("/positions").data?.positions;
   const invites = useQuery<Invite[]>("/invites").data ?? [];
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState("member");
+  const [picked, setRole] = useState("member");
+  const offered = roles.filter(grantable);
+  const role = offered.some((r) => r.key === picked) ? picked : (offered[0]?.key ?? picked);
   const [link, setLink] = useState<{ url: string; label: string } | null>(null);
   const m = useMutation();
 
@@ -363,7 +368,7 @@ function People() {
         <form className="invite-form" onSubmit={invite}>
           <input type="email" aria-label="Email (optional)" placeholder="Email (optional, locks the invite to it)" value={email} onChange={(e) => setEmail(e.target.value)} />
           <select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)}>
-            {roles.filter(grantable).map((r) => (
+            {offered.map((r) => (
               <option key={r.key} value={r.key}>
                 {r.description ? `${r.name}: ${r.description.replace(/\.$/, "").toLowerCase()}` : r.name}
               </option>
@@ -450,19 +455,23 @@ function People() {
                   <td className="actions-cell">
                     {u.id !== me.id && roles.some((r) => r.key === u.role && grantable(r)) && (
                       <>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => m.run(() => api.post<{ url: string }>(`/users/${u.id}/reset-link`)).then((r) => r && setLink({ url: r.url, label: `Password reset link for ${u.name}` }))}
-                        >
-                          Reset link
-                        </Button>
+                        {seatsPassable(me, u, positions) && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => m.run(() => api.post<{ url: string }>(`/users/${u.id}/reset-link`)).then((r) => r && setLink({ url: r.url, label: `Password reset link for ${u.name}` }))}
+                          >
+                            Reset link
+                          </Button>
+                        )}
                         {u.disabled ? (
                           <Button size="sm" variant="ghost" onClick={() => update(u, { disabled: false })}>
                             Reactivate
                           </Button>
                         ) : (
-                          <ConfirmButton label="Deactivate" confirm={`Deactivate ${u.name}? They're signed out at once.`} onConfirm={() => update(u, { disabled: true })} />
+                          membershipsPassable(me, u, positions) && (
+                            <ConfirmButton label="Deactivate" confirm={`Deactivate ${u.name}? They're signed out at once.`} onConfirm={() => update(u, { disabled: true })} />
+                          )
                         )}
                       </>
                     )}
@@ -599,10 +608,12 @@ function InfoTypeForm({ type, onDone }: { type?: InfoType; onDone: () => void })
 }
 
 function Roles() {
+  const { me } = useApp();
   const { data } = useQuery<{ roles: RoleDef[]; permissions: PermissionDef[] }>("/roles");
   const [editing, setEditing] = useState<string | null>(null);
   const roles = data?.roles ?? [];
   const perms = data?.permissions ?? [];
+  const grantable = (r: RoleDef) => r.permissions.every((p) => canPassOn(me, p));
   const m = useMutation();
   return (
     <>
@@ -636,12 +647,12 @@ function Roles() {
                       {r.user_count} {r.user_count === 1 ? "person" : "people"}
                     </span>
                     <span className="grow" />
-                    {!r.locked && (
+                    {!r.locked && grantable(r) && (
                       <Button size="sm" variant="ghost" onClick={() => setEditing(r.key)}>
                         Edit
                       </Button>
                     )}
-                    {!r.builtin && (
+                    {!r.builtin && grantable(r) && (
                       <ConfirmButton
                         label="Delete"
                         icon={Trash2}
@@ -664,17 +675,17 @@ function Roles() {
           ))}
         </ul>
         <ErrorNote>{m.error}</ErrorNote>
-        <p className="hint">Everyone can read anything shared with the whole studio. You can only give a role permissions you have yourself, and only change roles that aren't more powerful than yours.</p>
+        <p className="hint">Everyone can read anything shared with the whole studio. You can only give a role permissions your own role has, and only change roles that aren't more powerful than yours. What you can do through a position doesn't count: it ends with your term.</p>
       </Section>
     </>
   );
 }
 
 function RoleForm({ role, perms, onDone }: { role?: RoleDef; perms: PermissionDef[]; onDone: () => void }) {
-  const { can } = useApp();
+  const { me } = useApp();
   const [name, setName] = useState(role?.name ?? "");
   const [description, setDescription] = useState(role?.description ?? "");
-  const [chosen, setChosen] = useState<Permission[]>(role?.permissions ?? ["entries.create", "comments.add"]);
+  const [chosen, setChosen] = useState<Permission[]>(role?.permissions ?? (["entries.create", "comments.add"] as const).filter((p) => canPassOn(me, p)));
   const m = useMutation();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -695,26 +706,7 @@ function RoleForm({ role, perms, onDone }: { role?: RoleDef; perms: PermissionDe
           {(id) => <input id={id} maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Runs the schedule and the teams" />}
         </Field>
       </div>
-      <fieldset className="perm-grid">
-        <legend>What people with this role can do</legend>
-        {perms.map((p) => {
-          const mine = can(p.key);
-          return (
-            <label key={p.key} className={`perm ${mine ? "" : "is-locked"}`} title={mine ? undefined : "You don't have this permission, so you can't give it."}>
-              <input
-                type="checkbox"
-                checked={chosen.includes(p.key)}
-                disabled={!mine}
-                onChange={(e) => setChosen((c) => (e.target.checked ? [...c, p.key] : c.filter((x) => x !== p.key)))}
-              />
-              <span>
-                <span className="perm-label">{p.label}</span>
-                <span className="perm-desc">{p.description}</span>
-              </span>
-            </label>
-          );
-        })}
-      </fieldset>
+      <PermissionPicker me={me} legend="What people with this role can do" perms={perms} chosen={chosen} onChange={setChosen} />
       <ErrorNote>{m.error}</ErrorNote>
       <div className="form-actions">
         <Button type="submit" variant="primary" busy={m.busy}>

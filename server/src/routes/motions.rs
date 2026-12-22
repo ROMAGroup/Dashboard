@@ -18,11 +18,12 @@ use crate::activity::{self, Act};
 use crate::auth::CurrentUser;
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
+use crate::routes::positions::ensure_can_seat;
 
 /// Removals (and, later, regulations) need at least two thirds.
 pub const TWO_THIRDS: i64 = 67;
 /// The position whose holder breaks ties (studio lead's decision 6).
-const TIE_BREAKER: &str = "studio-lead";
+pub const TIE_BREAKER: &str = "studio-lead";
 
 // ---------- the rule ----------
 
@@ -105,6 +106,21 @@ pub fn members(conn: &Connection, body_id: i64) -> AppResult<Vec<i64>> {
     )?;
     let ids = stmt
         .query_map(params![body_id, now()], |r| r.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    Ok(ids)
+}
+
+/// The bodies this person holds a seat in now, by id.
+pub fn seated_on(conn: &Connection, user_id: i64) -> AppResult<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT p.body_id FROM position_terms t
+         JOIN positions p ON p.key = t.position_key
+         WHERE t.user_id = ?1 AND p.body_id IS NOT NULL AND p.archived = 0
+           AND t.ended_at IS NULL AND (t.ends_at IS NULL OR t.ends_at > ?2)
+         ORDER BY p.body_id",
+    )?;
+    let ids = stmt
+        .query_map(params![user_id, now()], |r| r.get(0))?
         .collect::<Result<Vec<i64>, _>>()?;
     Ok(ids)
 }
@@ -323,6 +339,17 @@ pub async fn create_body(
         .await
 }
 
+/// A body's quorum, yes share, days to vote, and yes share for regulations.
+fn voting_rule(conn: &Connection, id: i64) -> AppResult<(i64, i64, i64, i64)> {
+    conn.query_row(
+        "SELECT quorum_pct, threshold_pct, window_days, reg_threshold_pct FROM bodies WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .optional()?
+    .ok_or(AppError::NotFound)
+}
+
 /// Changes a body. Motions already open keep the rule they opened with.
 pub async fn update_body(
     State(state): State<AppState>,
@@ -336,6 +363,17 @@ pub async fn update_body(
         .db
         .call(move |conn| {
             check_parent(conn, Some(id), input.parent_id)?;
+            // An easier rule can hand out the body's seats as surely as
+            // filling them, so changing it needs the same.
+            let rule = (
+                input.quorum_pct,
+                input.threshold_pct,
+                input.window_days,
+                input.reg_threshold_pct,
+            );
+            if voting_rule(conn, id)? != rule {
+                ensure_can_seat(conn, &user, Some(id))?;
+            }
             let tx = conn.transaction()?;
             let n = tx
                 .execute(
@@ -613,16 +651,22 @@ fn apply(tx: &Transaction, m: &Row) -> AppResult<Result<(), String>> {
             let (Some(key), Some(uid)) = (&m.position_key, m.user_id) else {
                 return Ok(Err("it names no seat or person".into()));
             };
-            let pos: Option<(String, i64, Option<i64>, bool)> = tx
+            type Seat = (String, i64, Option<i64>, bool, Option<i64>);
+            let pos: Option<Seat> = tx
                 .query_row(
-                    "SELECT name, seats, term_days, archived FROM positions WHERE key = ?1",
+                    "SELECT name, seats, term_days, archived, body_id FROM positions WHERE key = ?1",
                     [key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            let Some((pname, seats, term_days, archived)) = pos else {
+            let Some((pname, seats, term_days, archived, seat_body)) = pos else {
                 return Ok(Err("the position is gone".into()));
             };
+            // An empty seat can move while the vote is open. Filling it then
+            // would put someone on a body that didn't vote for them.
+            if seat_body != Some(m.body_id) {
+                return Ok(Err("the seat moved to another body".into()));
+            }
             if archived {
                 return Ok(Err("the position was archived".into()));
             }
@@ -1077,11 +1121,7 @@ fn open_in(tx: &Transaction, user: &CurrentUser, id: i64) -> AppResult<()> {
     if !user.can("governance.propose") && !members(tx, m.body_id)?.contains(&user.id) {
         return Err(AppError::Forbidden);
     }
-    let (quorum, threshold, window, reg_threshold): (i64, i64, i64, i64) = tx.query_row(
-        "SELECT quorum_pct, threshold_pct, window_days, reg_threshold_pct FROM bodies WHERE id = ?1",
-        [m.body_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
+    let (quorum, threshold, window, reg_threshold) = voting_rule(tx, m.body_id)?;
     let electorate = members(tx, m.body_id)?;
     if electorate.is_empty() {
         return Err(AppError::bad(

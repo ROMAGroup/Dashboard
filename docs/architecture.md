@@ -59,14 +59,37 @@ not a record visibility and stays text.
   comment, log readings, manage teams, people and roles, info types, Google,
   export). Admin (always everything), Member and Viewer are built in; people
   with "manage people and roles" add more in Settings > Roles. Code checks
-  permissions, never role names. Nobody can grant a permission they lack.
+  permissions, never role names. Nobody can grant a permission their own
+  role lacks (`CurrentUser::can_pass_on`; `/api/auth/me` sends the list as
+  `role_permissions`).
 - Positions (`positions`, `position_terms`) are seats held for a term. A
   person's permissions are their role's plus those of every position they
   hold now (`auth::load_user`); a term counts while `ended_at` is empty and
   `ends_at` is empty or still ahead, so a set term ends by itself with no
-  job. Creating, changing, filling or emptying a position needs every
-  permission it grants. Terms are never deleted; deactivating an account
-  ends its terms. Who holds what is studio-wide, and so is its history.
+  job. A seat's powers can be used but not passed on, or they would outlive
+  the term. So creating or filling a position needs every permission it
+  grants from the person's role, and so does saving one, for the
+  permissions it is saved with. Emptying, archiving or changing one needs
+  the permissions it grants already, by role or seat (`ensure_holds`):
+  taking permissions away from a position hands nothing on. (The app is
+  stricter: it shows Edit only when the role has them all.) For roles
+  (create, change, delete, give, take) only the person's role counts.
+  Terms are never deleted; deactivating an account ends its terms. Who
+  holds what is studio-wide, and so is its history.
+- Members of a body can vote anyone into its seats, so directly deciding
+  who votes there or how votes count needs a role with every permission
+  its seats grant, archived seats included (`positions::ensure_can_seat`).
+  That covers appointing to it, ending someone else's term on it, moving a
+  held seat on or off, deactivating a member, changing its quorum, yes
+  shares or days to vote. Appointing the studio lead, who has the casting
+  vote on any body they join, or moving that seat to another body, needs it
+  for every body (`ensure_can_choose_lead`). A motion fills a seat only
+  while the seat is still on the body that voted. A reset link opens the account, so it needs the same
+  for each body the target sits on, and the target's role and seats
+  (`users::ensure_can_enter`, checked when the link is made and again when
+  it is used, against its maker's role then). Anyone may step down from
+  their own seat. Nobody can be locked out by this: the last active admin
+  can't be demoted or deactivated, and Admin's role has everything.
 - Bodies and motions (`bodies`, `motions`, `votes`; `routes/motions.rs`).
   A position with a `body_id` is a seat on that body; its current holders
   are the members. Opening a motion copies the body's quorum, threshold and

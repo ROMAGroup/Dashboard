@@ -162,7 +162,7 @@ export interface Me {
   role_name: string;
   /** The role's permissions plus those of every position held now. */
   permissions: Permission[];
-  /** Only the role's. */
+  /** Only the role's: all this person can pass on to others. */
   role_permissions: Permission[];
   teams: Membership[];
   positions: HeldPosition[];

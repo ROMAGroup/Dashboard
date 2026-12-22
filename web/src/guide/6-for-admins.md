@@ -14,7 +14,7 @@ A role is a set of things someone is allowed to do. **Admin**, **Member** and **
 
 ![Roles](../../public/guide/settings-roles.png)
 
-You can only give permissions you have yourself.
+You can only give permissions your own role has, and only change, give or take away roles whose permissions yours has too. Anything you can do because of a position you hold is yours to use, not to pass on: it ends with your term.
 
 ## Positions and appointments
 
@@ -22,7 +22,13 @@ A position is a seat someone holds for a while, like *Art director* or *Board me
 
 People who can appoint pick **Appoint someone** on a position, and **End term** to take someone out, with a reason that stays in the record. A term with a set length ends by itself. Terms are never deleted, and deactivating an account ends that person's terms.
 
-You can only make, change or fill a position that gives permissions you have yourself. A position nobody holds can be archived; its history stays.
+You can only make or fill a position that gives permissions your own role has, and you only see **Edit** on those. If you have a permission only because of a seat you hold, you can use it, but you can't give it to someone else or make your own seat last longer. You can still end a term in such a position, or archive it. A position nobody holds can be archived; its history stays.
+
+The same goes for seats on a body, because its members can vote each other into its other seats. Unless your role has every permission a body's seats give, you can't put someone on it, take someone off it (by ending their term, moving their seat or deactivating their account), or change how it votes. You also can't choose the studio lead, whose vote breaks ties on every body they sit on, or move that seat to another body. You can always step down yourself.
+
+You can't make a password reset link for someone whose role or seats can do more than your role, or who sits on such a body. If they're given a seat like that after you made the link, the link stops working; ask an admin for a new one.
+
+Admins have every permission through their role, and there is always at least one active admin, so there is always someone who can hand powers on.
 
 ## Bodies
 

@@ -84,7 +84,7 @@ API) and set `DASHBOARD_PUBLIC_ORIGIN=http://localhost:5173` on the server.
 - **Permissions, not role names.** Check `user.can("…")` / `can("…")`, never a
   role key. New abilities get a new key in `auth::PERMISSIONS` (and the
   `Permission` type in `web/src/types.ts`), and nobody may grant a permission
-  they don't hold.
+  their role doesn't have: check grants with `can_pass_on`, not `can`.
 - **Health reports stay summaries.** Never store full logs or environment
   variables; new report fields go through `health-report`'s `sanitize` and
   `validate`, with limits. The engine stays pure (no SQL, HTTP or SVG). Health
