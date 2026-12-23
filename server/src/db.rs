@@ -30,6 +30,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (11, include_str!("../migrations/0011_google_events.sql")),
     (12, include_str!("../migrations/0012_known_places.sql")),
     (13, include_str!("../migrations/0013_indexes.sql")),
+    (
+        14,
+        include_str!("../migrations/0014_versions_and_google_queue.sql"),
+    ),
 ];
 
 /// What a migration says. Line ends don't count: Git may change them.
@@ -628,6 +632,44 @@ mod tests {
     fn line_ends_do_not_change_a_migration() {
         assert_eq!(checksum("a;\r\nb;\r\n"), checksum("a;\nb;\n"));
         assert_ne!(checksum("a;\nb;\n"), checksum("a; b;\n"));
+    }
+
+    /// 0014 counts versions. What Google had stays sent, what it hadn't goes.
+    #[test]
+    fn counting_versions_sends_nothing_again() {
+        let conn = Connection::open_in_memory().unwrap();
+        for (v, sql) in MIGRATIONS.iter().filter(|(v, _)| *v < 14) {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", v).unwrap();
+        }
+        for (synced, updated) in [("'b'", "a"), ("'b'", "b"), ("'b'", "c"), ("NULL", "a")] {
+            conn.execute_batch(&format!(
+                "INSERT INTO entries (kind, title, visibility, created_at, updated_at, google_synced_at)
+                 VALUES ('event', 'x', 'studio', 'a', '{updated}', {synced})"
+            ))
+            .unwrap();
+        }
+        let db = Db::from_writer(conn, Queue::default());
+        db.migrate().unwrap();
+        db.with(|c| {
+            let sent = "SELECT google_version IS version FROM entries ORDER BY id";
+            assert_eq!(
+                rows(c, sent),
+                ["Integer(1)", "Integer(1)", "Integer(0)", "Integer(0)"]
+            );
+            // Every way of changing an entry counts, except what isn't shown.
+            c.execute_batch(
+                "UPDATE entries SET title = title WHERE id = 1;
+                 UPDATE entries SET archived_at = 'x' WHERE id = 1;
+                 UPDATE entries SET google_event_id = 'x', google_version = 1 WHERE id = 1;",
+            )?;
+            assert_eq!(
+                rows(c, "SELECT version FROM entries WHERE id = 1"),
+                ["Integer(3)"]
+            );
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// Even while another handle keeps the database open.

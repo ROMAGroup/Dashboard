@@ -18,6 +18,7 @@ use base64::Engine;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use crate::AppState;
 use crate::activity::{self, Act};
@@ -26,12 +27,15 @@ use crate::config::GoogleConfig;
 use crate::crypto;
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
+use crate::google_queue::{self as queue, Fail};
 use crate::model::Visibility;
 
 const SCOPES: &str = "openid email https://www.googleapis.com/auth/calendar.events";
 const STATE_MINUTES: i64 = 10;
 const INITIAL_PULL_DAYS: i64 = 30;
 const MAX_PAGES: usize = 20;
+/// Presses of "Sync now" by one person.
+const SYNCS_PER_HOUR: usize = 120;
 const ENTRY_KEY: &str = "roma_entry_id";
 
 /// Syncing, connecting and disconnecting take turns: two syncs at once would
@@ -41,7 +45,13 @@ const ENTRY_KEY: &str = "roma_entry_id";
 pub struct Turns {
     lock: tokio::sync::Mutex<()>,
     waiting: AtomicUsize,
+    /// The sync that waits for its turn. Whoever asks meanwhile gets its
+    /// answer: a hundred presses of the button are two syncs, not a hundred.
+    next: std::sync::Mutex<Option<watch::Receiver<Answer>>>,
 }
+
+/// `None` until the sync has ended.
+type Answer = Option<AppResult<Value>>;
 
 impl Turns {
     async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -87,12 +97,18 @@ fn enc(s: &str) -> String {
 
 pub async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
     let configured = state.config.google.is_some();
-    let row = state
+    let manages = user.can("integrations.manage");
+    let (row, stuck) = state
         .db
-        .read(|conn| {
-            Ok(conn
+        .read(move |conn| {
+            let stuck = if manages {
+                queue::stuck(conn, &user)?
+            } else {
+                vec![]
+            };
+            let row = conn
                 .query_row(
-                    "SELECT account_email, calendar_id, last_sync_at, last_error, connected_at FROM google_sync WHERE id = 1",
+                    "SELECT account_email, calendar_id, last_sync_at, last_error, connected_at, next_try_at FROM google_sync WHERE id = 1",
                     [],
                     |r| {
                         Ok(json!({
@@ -101,10 +117,12 @@ pub async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResu
                             "last_sync_at": r.get::<_, Option<String>>(2)?,
                             "last_error": r.get::<_, Option<String>>(3)?,
                             "connected_at": r.get::<_, String>(4)?,
+                            "next_try_at": r.get::<_, Option<String>>(5)?,
                         }))
                     },
                 )
-                .optional()?)
+                .optional()?;
+            Ok((row, stuck))
         })
         .await?;
     let mut out = json!({ "configured": configured, "connected": row.is_some() });
@@ -112,10 +130,11 @@ pub async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResu
         let obj = out.as_object_mut().unwrap();
         obj.insert("calendar_id".into(), r["calendar_id"].clone());
         obj.insert("last_sync_at".into(), r["last_sync_at"].clone());
-        if user.can("integrations.manage") {
-            for k in ["account_email", "last_error", "connected_at"] {
+        if manages {
+            for k in ["account_email", "last_error", "connected_at", "next_try_at"] {
                 obj.insert(k.into(), r[k].clone());
             }
+            obj.insert("stuck".into(), json!(stuck));
         }
     }
     Ok(Json(out))
@@ -375,20 +394,43 @@ pub async fn disconnect(
         .await
 }
 
+/// Gives everything that is stuck a fresh start, now.
+pub async fn retry(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    user.require("integrations.manage")?;
+    state
+        .db
+        .write(|conn| {
+            conn.execute("DELETE FROM google_failures", [])?;
+            conn.execute(
+                "UPDATE google_sync SET failures = 0, next_try_at = NULL",
+                [],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(Json(run_sync(&state).await?))
+}
+
 /// For a calendar that holds none of the events sent so far: entries are
 /// sent again as new ones.
 fn forget_events(conn: &Connection) -> AppResult<()> {
     conn.execute(
-        "UPDATE entries SET google_event_id = NULL, google_synced_at = NULL WHERE source = 'dashboard'",
+        "UPDATE entries SET google_event_id = NULL, google_version = NULL WHERE source = 'dashboard'",
         [],
     )?;
     conn.execute("DELETE FROM google_removals", [])?;
+    conn.execute("DELETE FROM google_failures", [])?;
     Ok(())
 }
 
 pub async fn sync_now(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
     if !(user.can("integrations.manage") || user.can("entries.create")) {
         return Err(crate::error::AppError::Forbidden);
+    }
+    let hour = std::time::Duration::from_secs(3600);
+    let key = format!("google-sync:{}", user.id);
+    if !state.ingest_limiter.allow(&key, SYNCS_PER_HOUR, hour) {
+        return Err(AppError::TooManyRequests);
     }
     let summary = run_sync(&state).await?;
     Ok(Json(summary))
@@ -415,7 +457,13 @@ async fn access_token(state: &AppState, g: &GoogleConfig, refresh: &str) -> AppR
         .send()
         .await
         .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
-    if !res.status().is_success() {
+    let status = res.status();
+    if status.is_server_error() || status == 429 {
+        return Err(AppError::Unavailable(format!(
+            "Google can't sign us in right now ({status})."
+        )));
+    }
+    if !status.is_success() {
         return Err(AppError::Unavailable(
             "Google refused the saved sign-in. An admin needs to reconnect Google Calendar.".into(),
         ));
@@ -441,7 +489,7 @@ struct PushRow {
     google_event_id: Option<String>,
     location: String,
     created_at: String,
-    updated_at: String,
+    version: i64,
 }
 
 fn next_date(d: &str) -> String {
@@ -484,6 +532,9 @@ pub fn event_body(p: &PushRowView<'_>) -> Value {
     }
     desc.push_str("From the studio dashboard.");
     json!({
+        // A change alone doesn't bring back an event someone deleted in Google:
+        // it says yes, and the event stays cancelled.
+        "status": "confirmed",
         "summary": summary,
         "description": desc,
         "location": p.location,
@@ -491,6 +542,12 @@ pub fn event_body(p: &PushRowView<'_>) -> Value {
         "end": end,
         "extendedProperties": { "private": { ENTRY_KEY: p.id.to_string() } },
     })
+}
+
+impl PushRow {
+    fn should_exist(&self) -> bool {
+        self.visibility == Visibility::Studio && !self.archived && self.status != "cancelled"
+    }
 }
 
 pub struct PushRowView<'a> {
@@ -505,16 +562,18 @@ pub struct PushRowView<'a> {
 }
 
 fn load_push_rows(conn: &Connection) -> AppResult<Vec<PushRow>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, kind, title, body, date_start, date_end, all_day, status, visibility, archived_at IS NOT NULL,
-                google_event_id, json_extract(data, '$.location'), updated_at, created_at
+                google_event_id, json_extract(data, '$.location'), version, created_at
          FROM entries
          WHERE source = 'dashboard' AND kind IN ('meeting', 'event', 'milestone') AND date_start IS NOT NULL
            AND (google_event_id IS NOT NULL OR (visibility = 'studio' AND archived_at IS NULL AND status != 'cancelled'))
-           AND (google_synced_at IS NULL OR updated_at > google_synced_at
+           AND (google_version IS NULL OR google_version != version
                 OR (google_event_id IS NOT NULL AND (visibility != 'studio' OR archived_at IS NOT NULL OR status = 'cancelled')))
-         LIMIT 500",
-    )?;
+           AND {}
+         ORDER BY id LIMIT 500",
+        queue::may_go("entry", "entries.id", "entries.version")
+    ))?;
     let rows = stmt
         .query_map([], |r| {
             Ok(PushRow {
@@ -530,7 +589,7 @@ fn load_push_rows(conn: &Connection) -> AppResult<Vec<PushRow>> {
                 archived: r.get(9)?,
                 google_event_id: r.get(10)?,
                 location: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
-                updated_at: r.get(12)?,
+                version: r.get(12)?,
                 created_at: r.get(13)?,
             })
         })?
@@ -539,26 +598,47 @@ fn load_push_rows(conn: &Connection) -> AppResult<Vec<PushRow>> {
 }
 
 #[derive(Default, serde::Serialize)]
-pub struct Summary {
+struct Summary {
     pushed: usize,
     removed: usize,
     pulled: usize,
     pull_removed: usize,
+    /// Didn't go this time, and those of them that wait for a person now.
+    failed: usize,
+    parked: usize,
 }
 
-/// Syncs once. It runs on when the request that asked for it is cut off: an
-/// event that Google has and the database doesn't know would be sent again.
+/// Syncs once, or waits for the sync that is about to start. It runs on when
+/// the request that asked for it is cut off.
 pub async fn run_sync(state: &AppState) -> AppResult<Value> {
-    let state = state.clone();
-    tokio::spawn(async move { sync(&state).await })
-        .await
-        .map_err(|e| AppError::internal(format!("google sync: {e}")))?
+    let (mut answer, joined) = {
+        let mut next = state.google.next.lock().unwrap_or_else(|p| p.into_inner());
+        match &*next {
+            Some(answer) => (answer.clone(), true),
+            None => {
+                let (tell, answer) = watch::channel(None);
+                *next = Some(answer.clone());
+                let state = state.clone();
+                tokio::spawn(async move { tell.send(Some(sync(&state).await)) });
+                (answer, false)
+            }
+        }
+    };
+    let done = answer.wait_for(Option::is_some).await;
+    let done = done.map_err(|_| AppError::internal("the sync broke off"))?;
+    let mut done = done.clone().unwrap_or(Err(AppError::Busy))?;
+    if joined {
+        done["joined"] = json!(true);
+    }
+    Ok(done)
 }
 
 async fn sync(state: &AppState) -> AppResult<Value> {
+    let _turn = state.google.lock.lock().await;
+    // From here on what someone changes may be missed, so they need another.
+    *state.google.next.lock().unwrap_or_else(|p| p.into_inner()) = None;
     let g = google(state)?.clone();
     let key = key(state)?;
-    let _turn = state.google.lock.lock().await;
     let conn_row = state
         .db
         .read(|conn| {
@@ -579,27 +659,43 @@ async fn sync(state: &AppState) -> AppResult<Value> {
         .await?
         .ok_or_else(|| AppError::bad("Google Calendar is not connected."))?;
 
-    let result = sync_inner(state, &g, &key, conn_row).await;
-    let (err, summary) = match &result {
-        Ok(s) => (None, Some(s)),
-        Err(AppError::Unavailable(m)) | Err(AppError::BadRequest(m)) => (Some(m.clone()), None),
-        Err(e) => (Some(format!("{e:?}")), None),
+    let mut s = Summary::default();
+    let result = sync_inner(state, &g, &key, conn_row, &mut s).await;
+    let (err, wait) = match &result {
+        Ok(()) => (None, None),
+        Err(Fail::Wrong(m) | Fail::Trouble(m) | Fail::Unsure(m)) => (Some(m.clone()), None),
+        Err(Fail::Stop(AppError::Unavailable(m) | AppError::BadRequest(m), wait)) => {
+            (Some(m.clone()), *wait)
+        }
+        Err(Fail::Stop(e, wait)) => (Some(format!("{e:?}")), *wait),
     };
-    let detail = summary
-        .map(|s| {
-            format!(
-                "{} sent, {} removed from Google, {} received, {} cancelled in Google",
-                s.pushed, s.removed, s.pulled, s.pull_removed
-            )
-        })
-        .unwrap_or_default();
-    let changed = summary.is_some_and(|s| s.pushed + s.removed + s.pulled + s.pull_removed > 0);
+    let detail = format!(
+        "{} sent, {} removed from Google, {} received, {} cancelled in Google",
+        s.pushed, s.removed, s.pulled, s.pull_removed
+    );
+    let changed = s.pushed + s.removed + s.pulled + s.pull_removed > 0;
     state
         .db
         .write(move |conn| {
+            let failures: i64 = match &err {
+                None => 0,
+                Some(_) => conn
+                    .query_row("SELECT failures + 1 FROM google_sync WHERE id = 1", [], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .unwrap_or(1),
+            };
+            // The later of our own wait and the one Google asked for.
+            let next = err.as_ref().map(|_| {
+                let asked = ts(chrono::Utc::now()
+                    + chrono::Duration::seconds(wait.unwrap_or(0).clamp(0, 86_400)));
+                queue::next_try(failures).max(asked)
+            });
             conn.execute(
-                "UPDATE google_sync SET last_sync_at = ?1, last_error = ?2 WHERE id = 1",
-                params![now(), err],
+                "UPDATE google_sync SET last_sync_at = ?1, last_error = ?2, failures = ?3, next_try_at = ?4
+                 WHERE id = 1",
+                params![now(), err, failures, next],
             )?;
             if changed {
                 activity::log(
@@ -619,18 +715,31 @@ async fn sync(state: &AppState) -> AppResult<Value> {
             Ok(())
         })
         .await?;
-    result.map(|s| json!(s))
+    match result {
+        Ok(()) => Ok(json!(s)),
+        Err(Fail::Stop(e, _)) => Err(e),
+        Err(Fail::Wrong(m) | Fail::Trouble(m) | Fail::Unsure(m)) => Err(AppError::Unavailable(m)),
+    }
+}
+
+fn no_calendar() -> AppError {
+    AppError::Unavailable("Google doesn't show this calendar to the connected account.".into())
 }
 
 /// Deletes one event. One that is already gone counts as deleted.
-async fn delete_event(state: &AppState, events_url: &str, token: &str, gid: &str) -> AppResult<()> {
+async fn delete_event(
+    state: &AppState,
+    events_url: &str,
+    token: &str,
+    gid: &str,
+) -> Result<(), Fail> {
     let res = state
         .http
         .delete(format!("{events_url}/{}", enc(gid)))
         .bearer_auth(token)
         .send()
         .await
-        .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
+        .map_err(queue::unanswered)?;
     let status = res.status();
     if status.is_success() || status.as_u16() == 410 {
         return Ok(());
@@ -644,17 +753,152 @@ async fn delete_event(state: &AppState, events_url: &str, token: &str, gid: &str
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
+            .map_err(queue::unanswered)?;
         if calendar.status().is_success() {
             return Ok(());
         }
-        return Err(AppError::Unavailable(
-            "Google doesn't show this calendar to the connected account.".into(),
-        ));
+        return Err(Fail::Stop(no_calendar(), None));
     }
-    Err(AppError::Unavailable(format!(
-        "Google rejected a delete ({status})."
-    )))
+    Err(queue::refused("a delete", res).await)
+}
+
+/// An id for a new event, in the letters Google allows. We choose it and
+/// write it down before sending, so an event whose answer never came is
+/// found again and not made twice.
+fn new_event_id() -> String {
+    let mut b = [0u8; 16];
+    crypto::fill_random(&mut b);
+    hex::encode(b)
+}
+
+/// Notes which event an entry is about to become. `false` when the entry
+/// has gone or changed hands since it was read.
+async fn claim_event(state: &AppState, row: &PushRow, gid: &str) -> AppResult<bool> {
+    let (id, created, old, gid) = (
+        row.id,
+        row.created_at.clone(),
+        row.google_event_id.clone(),
+        gid.to_string(),
+    );
+    state
+        .db
+        .call(move |conn| {
+            let n = conn.execute(
+                "UPDATE entries SET google_event_id = ?1, google_version = NULL
+                 WHERE id = ?2 AND created_at = ?3 AND google_event_id IS ?4",
+                params![gid, id, created, old],
+            )?;
+            Ok(n > 0)
+        })
+        .await
+}
+
+/// Makes Google match one entry. Returns the id of its event, if it has one.
+async fn push(
+    state: &AppState,
+    events_url: &str,
+    token: &str,
+    row: &PushRow,
+    summary: &mut Summary,
+) -> Result<Option<String>, Fail> {
+    if !row.should_exist() {
+        if let Some(gid) = &row.google_event_id {
+            delete_event(state, events_url, token, gid).await?;
+            summary.removed += 1;
+        }
+        return Ok(None);
+    }
+    let mut body = event_body(&PushRowView {
+        id: row.id,
+        kind: &row.kind,
+        title: &row.title,
+        body: &row.body,
+        date_start: &row.date_start,
+        date_end: row.date_end.as_deref(),
+        all_day: row.all_day,
+        location: &row.location,
+    });
+    let patch = async |gid: &str, body: &Value| {
+        let url = format!("{events_url}/{}", enc(gid));
+        let req = state.http.patch(url).bearer_auth(token).json(body);
+        let res = req.send().await.map_err(queue::unanswered)?;
+        match res.status().as_u16() {
+            200..=299 => Ok(true),
+            404 | 410 => Ok(false),
+            _ => Err(queue::refused("an update", res).await),
+        }
+    };
+    if let Some(gid) = &row.google_event_id
+        && patch(gid, &body).await?
+    {
+        summary.pushed += 1;
+        return Ok(Some(gid.clone()));
+    }
+    // New, or deleted in Google. A deleted event's id can't be used again.
+    let gid = new_event_id();
+    if !claim_event(state, row, &gid).await? {
+        return Ok(None);
+    }
+    body["id"] = json!(gid);
+    let req = state.http.post(events_url).bearer_auth(token).json(&body);
+    let res = req.send().await.map_err(queue::unanswered)?;
+    match res.status().as_u16() {
+        200..=299 => {}
+        // About the calendar, not this event: nothing new can go out.
+        s @ (403 | 404) => {
+            let e = match queue::refused("a new event", res).await {
+                Fail::Wrong(m) | Fail::Unsure(m) if s == 403 => AppError::Unavailable(m),
+                Fail::Wrong(_) => no_calendar(),
+                stop => return Err(stop),
+            };
+            return Err(Fail::Stop(e, None));
+        }
+        _ => return Err(queue::refused("a new event", res).await),
+    }
+    summary.pushed += 1;
+    Ok(Some(gid))
+}
+
+/// One thing that didn't go.
+struct Item {
+    kind: &'static str,
+    id: String,
+    version: i64,
+    /// It has to leave Google. That is tried for ever: parked, it could stay
+    /// readable there for good.
+    leaves: bool,
+}
+
+/// Writes a failure down. `Err` when the whole sync has to stop.
+async fn put_back(
+    state: &AppState,
+    item: Item,
+    fail: Fail,
+    summary: &mut Summary,
+    trouble: &mut usize,
+) -> Result<(), Fail> {
+    let unsure = matches!(fail, Fail::Unsure(_));
+    let (error, wrong) = match fail {
+        Fail::Wrong(e) => (e, true),
+        Fail::Trouble(e) | Fail::Unsure(e) => (e, false),
+        stop => return Err(stop),
+    };
+    tracing::warn!(item.kind, item.id, %error, "Google didn't take an item");
+    *trouble = if wrong { 0 } else { *trouble + 1 };
+    let said = error.clone();
+    let parked = state
+        .db
+        .call(move |conn| {
+            let wrong = wrong && !item.leaves;
+            queue::failed(conn, item.kind, &item.id, item.version, &said, wrong)
+        })
+        .await?;
+    summary.failed += 1;
+    summary.parked += usize::from(parked);
+    if unsure || *trouble >= queue::TROUBLE_IN_A_ROW {
+        return Err(Fail::Stop(AppError::Unavailable(error), None));
+    }
+    Ok(())
 }
 
 async fn sync_inner(
@@ -662,17 +906,21 @@ async fn sync_inner(
     g: &GoogleConfig,
     key: &[u8; 32],
     c: Conn,
-) -> AppResult<Summary> {
+    summary: &mut Summary,
+) -> Result<(), Fail> {
     let refresh = crypto::decrypt(key, &c.refresh_token)?;
     let token = access_token(state, g, &refresh).await?;
     let events_url = format!("{}/calendars/{}/events", g.api_base, enc(&c.calendar_id));
-    let mut summary = Summary::default();
+    let mut trouble = 0;
 
     // Events of entries that were deleted permanently.
     let gone: Vec<String> = state
         .db
         .read(|conn| {
-            let mut stmt = conn.prepare("SELECT event_id FROM google_removals LIMIT 500")?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT event_id FROM google_removals WHERE {} LIMIT 500",
+                queue::may_go("removal", "event_id", "0")
+            ))?;
             Ok(stmt
                 .query_map([], |r| r.get(0))?
                 .collect::<Result<_, _>>()?)
@@ -680,15 +928,25 @@ async fn sync_inner(
         .await?;
     for gid in gone {
         if state.google.wanted() {
-            return Ok(summary);
+            return Ok(());
         }
-        delete_event(state, &events_url, &token, &gid).await?;
+        if let Err(fail) = delete_event(state, &events_url, &token, &gid).await {
+            let item = Item {
+                kind: "removal",
+                id: gid,
+                version: 0,
+                leaves: true,
+            };
+            put_back(state, item, fail, summary, &mut trouble).await?;
+            continue;
+        }
+        trouble = 0;
         summary.removed += 1;
         state
             .db
-            .call(move |conn| {
-                conn.execute("DELETE FROM google_removals WHERE event_id = ?1", [gid])?;
-                Ok(())
+            .write(move |conn| {
+                conn.execute("DELETE FROM google_removals WHERE event_id = ?1", [&gid])?;
+                queue::went(conn, "removal", &gid)
             })
             .await?;
     }
@@ -697,90 +955,41 @@ async fn sync_inner(
     let rows = state.db.read(load_push_rows).await?;
     for row in rows {
         if state.google.wanted() {
-            return Ok(summary); // the rest goes out next time
+            return Ok(()); // the rest goes out next time
         }
-        let should_exist =
-            row.visibility == Visibility::Studio && !row.archived && row.status != "cancelled";
-        let synced_id: Option<String> = if !should_exist {
-            if let Some(gid) = &row.google_event_id {
-                delete_event(state, &events_url, &token, gid).await?;
-                summary.removed += 1;
+        let event = match push(state, &events_url, &token, &row, summary).await {
+            Ok(event) => event,
+            Err(fail) => {
+                let item = Item {
+                    kind: "entry",
+                    id: row.id.to_string(),
+                    version: row.version,
+                    leaves: !row.should_exist(),
+                };
+                put_back(state, item, fail, summary, &mut trouble).await?;
+                continue;
             }
-            None
-        } else {
-            let body = event_body(&PushRowView {
-                id: row.id,
-                kind: &row.kind,
-                title: &row.title,
-                body: &row.body,
-                date_start: &row.date_start,
-                date_end: row.date_end.as_deref(),
-                all_day: row.all_day,
-                location: &row.location,
-            });
-            let mut created = None;
-            if let Some(gid) = &row.google_event_id {
-                let res = state
-                    .http
-                    .patch(format!("{events_url}/{}", enc(gid)))
-                    .bearer_auth(&token)
-                    .json(&body)
-                    .send()
-                    .await
-                    .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
-                match res.status().as_u16() {
-                    200..=299 => created = Some(gid.clone()),
-                    404 | 410 => {} // deleted in Google: create it again below
-                    s => {
-                        return Err(AppError::Unavailable(format!(
-                            "Google rejected an update ({s})."
-                        )));
-                    }
-                }
-            }
-            if created.is_none() {
-                let res = state
-                    .http
-                    .post(&events_url)
-                    .bearer_auth(&token)
-                    .json(&body)
-                    .send()
-                    .await
-                    .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
-                if !res.status().is_success() {
-                    return Err(AppError::Unavailable(format!(
-                        "Google rejected a new event ({}).",
-                        res.status()
-                    )));
-                }
-                let v: Value = res
-                    .json()
-                    .await
-                    .map_err(|e| AppError::internal(format!("insert json: {e}")))?;
-                created = v["id"].as_str().map(str::to_string);
-            }
-            summary.pushed += 1;
-            created
         };
-        let (id, created, version) = (row.id, row.created_at, row.updated_at);
+        trouble = 0;
         state
             .db
-            .call(move |conn| {
-                // The version that was sent, not the time: an edit made while
-                // Google answered is newer, and goes out next time.
+            .write(move |conn| {
+                // The version that was sent: an edit made while Google
+                // answered is newer, and goes out next time.
                 let n = conn.execute(
-                    "UPDATE entries SET google_event_id = ?1, google_synced_at = ?2 WHERE id = ?3 AND created_at = ?4",
-                    params![synced_id, version, id, created],
+                    "UPDATE entries SET google_event_id = ?1, google_version = ?2 WHERE id = ?3 AND created_at = ?4",
+                    params![event, row.version, row.id, row.created_at],
                 )?;
                 if n == 0 {
                     // Deleted permanently while Google answered. A new entry
                     // can already have its number.
                     conn.execute(
                         "INSERT OR IGNORE INTO google_removals (event_id) SELECT ?1 WHERE ?1 IS NOT NULL",
-                        [synced_id],
+                        [event],
                     )?;
+                    return Ok(());
                 }
-                Ok(())
+                queue::went(conn, "entry", &row.id.to_string())
             })
             .await?;
     }
@@ -804,10 +1013,7 @@ async fn sync_inner(
         if let Some(pt) = &page_token {
             req = req.query(&[("pageToken", pt.as_str())]);
         }
-        let res = req
-            .send()
-            .await
-            .map_err(|e| AppError::Unavailable(format!("Couldn't reach Google: {e}")))?;
+        let res = req.send().await.map_err(queue::unanswered)?;
         if res.status().as_u16() == 410 {
             // Sync token expired: start over from a full listing.
             sync_token = None;
@@ -815,10 +1021,7 @@ async fn sync_inner(
             continue;
         }
         if !res.status().is_success() {
-            return Err(AppError::Unavailable(format!(
-                "Google refused to list events ({}).",
-                res.status()
-            )));
+            return Err(queue::refused("listing events", res).await);
         }
         let page: Value = res
             .json()
@@ -846,7 +1049,7 @@ async fn sync_inner(
             })
             .await?;
     }
-    Ok(summary)
+    Ok(())
 }
 
 /// Upserts events that started in Google. Returns (added or updated, removed).
@@ -949,6 +1152,15 @@ pub fn apply_pulled(conn: &mut Connection, items: &[Value]) -> AppResult<(usize,
     Ok((added, removed))
 }
 
+/// Whether a scheduled sync may start: Google is connected, and the wait
+/// after a failure is over.
+pub async fn is_due(state: &AppState) -> AppResult<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM google_sync
+               WHERE next_try_at IS NULL OR next_try_at <= ?1)";
+    let due = |c: &Connection| Ok(c.query_row(sql, [now()], |r| r.get(0))?);
+    state.db.read(due).await
+}
+
 /// Background loop: sync every `GOOGLE_SYNC_MINUTES` while connected.
 pub async fn background(state: AppState) {
     let Some(g) = state.config.google.clone() else {
@@ -964,18 +1176,8 @@ pub async fn background(state: AppState) {
             () = state.stopping.wait() => return,
             _ = tick.tick() => {}
         }
-        let connected = state
-            .db
-            .read(|c| {
-                Ok(
-                    c.query_row("SELECT EXISTS(SELECT 1 FROM google_sync)", [], |r| {
-                        r.get::<_, bool>(0)
-                    })?,
-                )
-            })
-            .await
-            .unwrap_or(false);
-        if connected && let Err(e) = run_sync(&state).await {
+        let due = is_due(&state).await.unwrap_or(false);
+        if due && let Err(e) = run_sync(&state).await {
             tracing::warn!(?e, "scheduled Google Calendar sync failed");
         }
     }

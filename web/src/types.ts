@@ -304,6 +304,20 @@ export interface GoogleStatus {
   account_email?: string;
   last_error?: string | null;
   connected_at?: string;
+  next_try_at?: string | null;
+  stuck?: StuckItem[];
+}
+
+/** Something Google didn't take. `title` is missing when you can't see the entry. */
+export interface StuckItem {
+  removal: boolean;
+  entry_id: number | null;
+  title: string | null;
+  attempts: number;
+  next_try_at: string;
+  error: string;
+  /** Tried often enough: it waits until someone fixes it or tries again. */
+  parked: boolean;
 }
 
 // ---------- software health ----------

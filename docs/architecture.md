@@ -233,6 +233,18 @@ database that is newer than it or was made by a changed migration. Shipped
 migrations are pinned in `tests/backup.rs`. The files are the app's alone
 (0600, a new folder 0700).
 
+## Sending to Google
+What waits is read from the entries themselves: those whose `google_version`
+isn't their `version`, a counter that a trigger raises on every change.
+`google_queue.rs` holds what failed (`google_failures`): each item has its own
+tries and a doubling wait with some chance in it, so a bad one holds up
+nothing. Only one that Google keeps calling wrong is parked, and never one that
+has to leave Google. Trouble with Google itself (signed out, a limit used up,
+no answer) stops the sync, blames no item, and makes the schedule wait. A
+refusal that may mean one event or the whole calendar stops it too, and only
+that event waits, so the next sync begins with another. An event's id is ours and written down
+before it is sent. Asking for a sync while one waits to start joins it.
+
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row (`db.write`,
 or a transaction inside `db.call`; `tests/atomic.rs` tries every route). Edits send

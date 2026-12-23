@@ -4,7 +4,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 /// Errors returned by handlers. Internal details are logged, never sent.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum AppError {
     BadRequest(String),
     Unauthorized,

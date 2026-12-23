@@ -64,3 +64,12 @@ Dashboard (unsafe)** and approve. Only the admin who connects sees this.
   another account connects. Another account's own `primary` calendar starts
   from nothing.
 - Errors from Google show in Settings > Calendar and in the server log.
+- Each entry is sent on its own. One that Google refuses is tried again after
+  about 1, 2, 4... minutes (at most 6 hours, and with some chance in it). After
+  3 answers that the event itself is wrong it is parked; editing it starts
+  afresh. An event that has to leave Google is tried for as long as it takes.
+  When Google can't be reached, refuses the sign-in, says a limit is used up or
+  allows only reading, the whole sync waits in the same way and goes on by
+  itself.
+- The app chooses each event's id and writes it down before sending, so an
+  event is never made twice, even if the app stops in the middle.
