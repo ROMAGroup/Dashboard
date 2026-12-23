@@ -236,6 +236,7 @@ pub async fn change_password(
 ) -> AppResult<Response> {
     crypto::validate_password(&input.new)?;
     let from = auth::Visitor::new(&state, &headers, peer);
+    let own_session = auth::session_hash(&state, &headers)?;
     // A stolen session must not be a way to guess the password.
     let attempt = state.limiter.attempt_current(user.id)?;
     let wrong = || AppError::bad("Your current password is not right.");
@@ -266,6 +267,11 @@ pub async fn change_password(
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
+            // The hashing can wait its turn for seconds. An account closed or
+            // signed out everywhere meanwhile stays that way.
+            if !auth::still_signed_in(&tx, &own_session)? {
+                return Err(AppError::Unauthorized);
+            }
             // Only over the password that was checked.
             let changed = tx.execute(
                 "UPDATE users SET password_hash = ?1 WHERE id = ?2 AND password_hash = ?3",

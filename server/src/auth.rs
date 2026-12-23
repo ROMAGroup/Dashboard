@@ -335,6 +335,24 @@ pub fn read_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
+/// The session a request comes with, as the database names it.
+pub fn session_hash(state: &AppState, headers: &HeaderMap) -> AppResult<String> {
+    read_cookie(headers, state.config.session_cookie_name())
+        .map(|token| crypto::hash_token(&token))
+        .ok_or(AppError::Unauthorized)
+}
+
+/// For work that waited since `CurrentUser` was read: whether the session is
+/// still there and its account still open.
+pub fn still_signed_in(conn: &Connection, session: &str) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ?1 AND u.disabled = 0)",
+        [session],
+        |r| r.get(0),
+    )?)
+}
+
 impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = AppError;
 
@@ -342,9 +360,7 @@ impl FromRequestParts<AppState> for CurrentUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let token = read_cookie(&parts.headers, state.config.session_cookie_name())
-            .ok_or(AppError::Unauthorized)?;
-        let hash = crypto::hash_token(&token);
+        let hash = session_hash(state, &parts.headers)?;
         state
             .db
             .call(move |conn| {

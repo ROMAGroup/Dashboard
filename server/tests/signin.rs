@@ -18,6 +18,7 @@ use tower::ServiceExt;
 
 const PW: &str = "a long enough password";
 const OWNER: &str = "avery@studio.example";
+const KIT: &str = "kit@studio.example";
 
 fn state() -> AppState {
     let mut cfg = Config::for_tests();
@@ -82,6 +83,18 @@ async fn strangers(app: &Router) {
         .await;
     }
     assert_eq!(sign_in(app, "203.0.113.77", PW).await, 429, "a new place");
+}
+
+/// A colleague, user 2, with the owner's password.
+fn add_kit(state: &AppState) {
+    let sql = "INSERT INTO users (email, name, role, password_hash, created_at)
+               SELECT ?1, 'Kit', 'member', password_hash, created_at FROM users";
+    state.db.with(|c| Ok(c.execute(sql, [KIT])?)).unwrap();
+}
+
+fn count(state: &AppState, sql: &str) -> i64 {
+    let n = state.db.with(|c| Ok(c.query_row(sql, [], |r| r.get(0))?));
+    n.unwrap()
 }
 
 async fn until_one_waits(work: &PasswordWork) {
@@ -395,4 +408,124 @@ async fn a_known_browser_finds_room_when_strangers_fill_the_queue() {
     for f in flood {
         assert_eq!(f.await.unwrap(), StatusCode::BAD_REQUEST);
     }
+}
+
+/// Everyone's browser is known for its own account only. For a colleague's it
+/// is one more stranger, or each one held would be eight more guesses.
+#[tokio::test]
+async fn a_colleagues_browser_gets_no_count_of_its_own() {
+    let state = state();
+    let app = router(state.clone());
+    set_up(&app).await;
+    add_kit(&state);
+    let mut own = vec![];
+    for i in 0..30 {
+        let body = json!({ "email": KIT, "password": PW });
+        let from = format!("198.51.100.{i}");
+        let res = send(&app, "/api/auth/login", &from, "", Some(body)).await;
+        assert_eq!(res.status(), 200);
+        own.push(device(&res));
+    }
+    let mut checked = 0;
+    for browser in &own {
+        for _ in 0..8 {
+            let res = sign_in_with(&app, "203.0.113.9", browser, "wrong").await;
+            checked += u32::from(res.status() == 400);
+        }
+    }
+    assert_eq!(checked, 8, "one stranger's share");
+}
+
+/// A new password waits its turn to be hashed. An account that was closed, or
+/// signed out everywhere, in the meantime stays that way.
+#[tokio::test]
+async fn closing_an_account_wins_over_a_password_change() {
+    for sql in [
+        "UPDATE users SET disabled = 1",
+        "DELETE FROM sessions; DELETE FROM known_places",
+    ] {
+        let mut state = state();
+        let owner = set_up(&router(state.clone())).await;
+        let work = Arc::new(PasswordWork::new(1, 8, Duration::from_secs(20)));
+        state.passwords = work.clone();
+        let app = router(state.clone());
+        let busy = work.slots.clone().acquire_owned().await.unwrap();
+        let change = tokio::spawn(async move {
+            let body = json!({ "current": PW, "new": "another long password" });
+            send(&app, "/api/me/password", "192.0.2.1", &owner, Some(body)).await
+        });
+        until_one_waits(&work).await;
+        let before = "CREATE TABLE before AS SELECT password_hash FROM users";
+        state
+            .db
+            .with(|c| Ok(c.execute_batch(&format!("{before}; {sql}"))?))
+            .unwrap();
+        drop(busy);
+        let res = change.await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{sql}");
+        assert_eq!(cookies(&res), "", "{sql}");
+        let same = "SELECT COUNT(*) FROM users JOIN before USING (password_hash)";
+        assert_eq!(count(&state, same), 1, "the old password stays: {sql}");
+        let new = "SELECT COUNT(*) FROM activity WHERE action = 'account.password'";
+        assert_eq!(count(&state, new), 0, "{sql}");
+    }
+}
+
+/// The same for a reset link that was opened just before.
+#[tokio::test]
+async fn closing_an_account_wins_over_a_reset() {
+    let mut state = state();
+    let owner = set_up(&router(state.clone())).await;
+    add_kit(&state);
+    let work = Arc::new(PasswordWork::new(1, 8, Duration::from_secs(20)));
+    state.passwords = work.clone();
+    let app = router(state.clone());
+    let path = "/api/users/2/reset-link";
+    let res = send(&app, path, "192.0.2.1", &owner, Some(json!({}))).await;
+    assert_eq!(res.status(), 200);
+    let bytes = http_body_util::BodyExt::collect(res.into_body()).await;
+    let link: Value = serde_json::from_slice(&bytes.unwrap().to_bytes()).unwrap();
+    let token = link["url"].as_str().unwrap().rsplit(['/', '#', '=']).next();
+    let accept = json!({ "token": token, "password": "another long password" });
+    let busy = work.slots.clone().acquire_owned().await.unwrap();
+    let reset = tokio::spawn(async move {
+        send(&app, "/api/invites/accept", "192.0.2.7", "", Some(accept)).await
+    });
+    until_one_waits(&work).await;
+    let sql = "UPDATE users SET disabled = 1 WHERE id = 2";
+    state.db.with(|c| Ok(c.execute(sql, [])?)).unwrap();
+    drop(busy);
+    let res = reset.await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let left = "SELECT (SELECT COUNT(*) FROM sessions WHERE user_id = 2)
+                     + (SELECT COUNT(*) FROM known_places WHERE user_id = 2)";
+    assert_eq!(count(&state, left), 0);
+}
+
+/// Someone who left and comes back starts as a stranger everywhere.
+#[tokio::test]
+async fn deactivating_forgets_places() {
+    let state = state();
+    let app = router(state.clone());
+    let owner = set_up(&app).await;
+    add_kit(&state);
+    let body = json!({ "email": KIT, "password": PW });
+    let res = send(&app, "/api/auth/login", "198.51.100.1", "", Some(body)).await;
+    assert_eq!(res.status(), 200);
+    let places = "SELECT COUNT(*) FROM known_places WHERE user_id = 2";
+    assert_eq!(count(&state, places), 2, "a browser and a network");
+    let put = Request::put("/api/users/2")
+        .header("x-roma-request", "1")
+        .header("content-type", "application/json")
+        .header("cookie", &owner)
+        .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))))
+        .body(Body::from(
+            json!({ "name": "Kit", "role": "member", "disabled": true }).to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(put).await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(count(&state, places), 0);
+    let owners = "SELECT COUNT(*) FROM known_places WHERE user_id = 1";
+    assert_eq!(count(&state, owners), 2, "nobody else's");
 }
