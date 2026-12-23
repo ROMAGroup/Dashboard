@@ -37,6 +37,8 @@ Two things worth setting:
 
 Click any item, anywhere, and it opens in the same panel on the right. There you can read it, press **Edit**, leave a comment, or see its history. Press **Esc** or the X to close it.
 
+If someone else saves the same thing while you have it open for editing, your save is refused and Dashboard says so, so that nobody's work is lost. Copy what you wrote, reload the page, and add it to their version.
+
 ![An open meeting](../../public/guide/entry-open.png)
 
 That's the basics. Next: [Every day](2-everyday.md).

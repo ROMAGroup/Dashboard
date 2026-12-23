@@ -309,6 +309,18 @@ pub fn store_report(
     auth: &Auth,
     now: DateTime<Utc>,
 ) -> AppResult<Stored> {
+    store_within(conn, p, report, auth, now, None)
+}
+
+/// `store_report`, unless the project's reports pass `daily_max` bytes today.
+pub fn store_within(
+    conn: &mut Connection,
+    p: &Project,
+    report: &Report,
+    auth: &Auth,
+    now: DateTime<Utc>,
+    daily_max: Option<i64>,
+) -> AppResult<Stored> {
     let key = idem_key(report);
     let hash = report_hash(report);
     let tx = conn.transaction()?;
@@ -362,6 +374,10 @@ pub fn store_report(
         ));
     }
 
+    let json = serde_json::to_string(report)?;
+    if let Some(max) = daily_max {
+        count_usage(&tx, p, now, json.len() as i64, max)?;
+    }
     let branch = p.branch();
     let tracked = report.commit.branch == branch;
     let before = if tracked {
@@ -460,7 +476,7 @@ pub fn store_report(
             verified,
             actor,
             ts(now),
-            serde_json::to_string(report)?,
+            json,
         ],
     )?;
     let run_id = tx.last_insert_rowid();
@@ -915,6 +931,35 @@ fn track_flaky(
     Ok(())
 }
 
+/// Adds to what the project's reports took today, unless that is too much.
+/// Reports are kept for good, so this is what bounds a runaway job.
+fn count_usage(
+    conn: &Connection,
+    p: &Project,
+    now: DateTime<Utc>,
+    bytes: i64,
+    max: i64,
+) -> AppResult<()> {
+    let day = now.format("%Y-%m-%d").to_string();
+    let used: i64 = conn.query_row(
+        "INSERT INTO report_usage (project_id, day, bytes) VALUES (?1, ?2, ?3)
+         ON CONFLICT (project_id, day) DO UPDATE SET bytes = bytes + excluded.bytes
+         RETURNING bytes",
+        params![p.id, day, bytes],
+        |r| r.get(0),
+    )?;
+    if used > max {
+        return Err(AppError::OverLimit(format!(
+            "{} has sent its {} MB of reports for today. It starts again at midnight UTC. Whoever runs the server can raise HEALTH_DAILY_MB.",
+            p.name,
+            max / MB
+        )));
+    }
+    Ok(())
+}
+
+pub const MB: i64 = 1024 * 1024;
+
 // ---------- retention ----------
 
 /// Drops failure excerpts and diagnostic samples from reports older than
@@ -953,4 +998,45 @@ pub fn purge(conn: &mut Connection, days: u32, now: DateTime<Utc>) -> AppResult<
     }
     tx.commit()?;
     Ok(rows.len())
+}
+
+/// Deletes whole reports from before `days` ago, at most `most` at a time,
+/// except on each project's newest commits, which its status is worked out
+/// from. Only when whoever runs the server asked for it (HEALTH_KEEP_DAYS).
+pub fn delete_old(
+    conn: &mut Connection,
+    days: u32,
+    now: DateTime<Utc>,
+    most: usize,
+) -> AppResult<usize> {
+    let cutoff = ts(now - Duration::days(days.into()));
+    let tx = conn.transaction()?;
+    let mut deleted = 0;
+    let projects: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT id FROM projects")?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    for p in projects {
+        deleted += tx.execute(
+            "DELETE FROM runs WHERE id IN (
+                 SELECT id FROM runs WHERE project_id = ?1 AND received_at < ?2
+                   AND commit_id NOT IN (SELECT id FROM commits WHERE project_id = ?1
+                       ORDER BY order_at DESC, first_seen_at DESC, id DESC LIMIT ?3)
+                 LIMIT ?4)",
+            params![p, cutoff, WINDOW as i64, (most - deleted) as i64],
+        )?;
+        if deleted >= most {
+            break;
+        }
+    }
+    if deleted > 0 {
+        tx.execute(
+            "DELETE FROM commits WHERE first_seen_at < ?1
+               AND NOT EXISTS (SELECT 1 FROM runs WHERE commit_id = commits.id)",
+            [&cutoff],
+        )?;
+    }
+    tx.commit()?;
+    Ok(deleted)
 }

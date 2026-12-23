@@ -38,7 +38,7 @@ export function entryToInput(e: Entry) {
     parent_id: e.parent_id,
     data: e.data,
     tags: e.tags,
-    expected_updated_at: e.updated_at,
+    expected_version: e.version,
   };
 }
 
@@ -159,6 +159,8 @@ export function EntryForm({
     [teams, me],
   );
 
+  // As it was when the form opened: `entry` may be reloaded under it.
+  const [version] = useState(entry?.version);
   const toServerDate = (v: string) => (!v ? null : d.allDay ? v : fromDateTimeInput(v));
 
   const buildData = (): Record<string, unknown> => {
@@ -198,7 +200,7 @@ export function EntryForm({
       parent_id: d.parentId,
       data: buildData(),
       tags: d.tags,
-      expected_updated_at: entry?.updated_at,
+      expected_version: version,
     };
     const saved = await run(() => (entry ? api.put<Entry>(`/entries/${entry.id}`, body) : api.post<Entry>("/entries", body)));
     if (saved) onSaved(saved);

@@ -5,6 +5,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use crate::health::store::MB;
+
 /// Parses `KEY=value` lines. Blank lines and `#` comments are skipped;
 /// matching single or double quotes around a value are removed.
 pub fn parse_env_file(text: &str) -> std::collections::HashMap<String, String> {
@@ -68,6 +70,10 @@ pub struct HealthConfig {
     pub github_owners: Vec<String>,
     /// Days to keep failure excerpts and diagnostic samples. Counts stay.
     pub detail_retention_days: u32,
+    /// Bytes of reports a project may add a day. None is no limit.
+    pub daily_bytes: Option<i64>,
+    /// Days to keep whole reports. None, the default, keeps them for good.
+    pub keep_days: Option<u32>,
     /// The one repository (`owner/name`) whose scheduled `main` workflow may
     /// send the agent scoreboard. None turns the upload off.
     pub agent_scores_repo: Option<String>,
@@ -223,6 +229,23 @@ impl Config {
                 })
                 .transpose()?
                 .unwrap_or(90),
+            daily_bytes: match non_empty("HEALTH_DAILY_MB").map(|v| v.parse::<u32>()) {
+                None => Some(200 * MB),
+                Some(Ok(0)) => None,
+                Some(Ok(mb)) => Some(i64::from(mb) * MB),
+                Some(Err(_)) => return Err("HEALTH_DAILY_MB must be a number of MB".into()),
+            },
+            // It deletes, so a slip of the pen must not be an answer.
+            keep_days: match non_empty("HEALTH_KEEP_DAYS").map(|v| v.parse::<u32>()) {
+                None | Some(Ok(0)) => None,
+                Some(Ok(days)) if days >= 30 => Some(days),
+                Some(_) => {
+                    return Err(
+                        "HEALTH_KEEP_DAYS must be a number of days, 30 or more, or 0 to keep reports for good"
+                            .into(),
+                    );
+                }
+            },
             agent_scores_repo: non_empty("AGENT_SCORES_REPOSITORY"),
         };
 
@@ -276,6 +299,8 @@ impl Config {
                 oidc_jwks_url: "http://127.0.0.1:9/jwks".into(),
                 github_owners: vec![],
                 detail_retention_days: 90,
+                daily_bytes: None,
+                keep_days: None,
                 agent_scores_repo: None,
             },
         }
@@ -350,6 +375,22 @@ mod tests {
         let g = c.google.unwrap();
         assert_eq!(g.redirect_url, "http://localhost:8080/api/google/callback");
         assert_eq!(g.sync_minutes, 15);
+    }
+
+    #[test]
+    fn reports_are_kept_for_good_unless_asked() {
+        assert_eq!(cfg(&[]).unwrap().health.keep_days, None);
+        assert_eq!(cfg(&[]).unwrap().health.daily_bytes, Some(200 * MB));
+        let keep = |v: &str| cfg(&[("HEALTH_KEEP_DAYS", v)]).map(|c| c.health.keep_days);
+        assert_eq!(keep("0"), Ok(None));
+        assert_eq!(keep("365"), Ok(Some(365)));
+        for slip in ["3", "29", "-1", "1 year", "x"] {
+            assert!(keep(slip).is_err(), "{slip}");
+        }
+        let daily = |v: &str| cfg(&[("HEALTH_DAILY_MB", v)]).map(|c| c.health.daily_bytes);
+        assert_eq!(daily("0"), Ok(None));
+        assert_eq!(daily("1"), Ok(Some(MB)));
+        assert!(daily("lots").is_err());
     }
 
     #[test]

@@ -115,7 +115,9 @@ async fn run(config: Config) {
     // software-health details past their retention.
     let db = state.db.clone();
     let retention = state.config.health.detail_retention_days;
+    let keep = state.config.health.keep_days;
     let stopping = state.stopping.clone();
+    let watch = state.watch.clone();
     let housekeeping = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
         loop {
@@ -123,7 +125,7 @@ async fn run(config: Config) {
                 () = stopping.wait() => return,
                 _ = tick.tick() => {}
             }
-            let _ = db
+            let done = db
                 .call(move |c| {
                     let n = db::now();
                     c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [&n])?;
@@ -133,11 +135,24 @@ async fn run(config: Config) {
                         [&n],
                     )?;
                     dashboard_server::health::store::purge(c, retention, chrono::Utc::now())?;
+                    if let Some(days) = keep {
+                        let now = chrono::Utc::now();
+                        let n = dashboard_server::health::store::delete_old(c, days, now, 2000)?;
+                        if n > 0 {
+                            tracing::info!("deleted {n} reports older than {days} days");
+                        }
+                    }
                     Ok(())
                 })
                 .await;
+            if let Err(e) = done {
+                watch.worker_failed("housekeeping", e);
+            }
         }
     });
+    let answered = serve::Stopping::default();
+    let access = dashboard_server::access_log::background(state.clone(), answered.clone());
+    let access = tokio::spawn(access);
     let google = tokio::spawn(dashboard_server::google::background(state.clone()));
 
     let app = router(state.clone());
@@ -159,8 +174,9 @@ async fn run(config: Config) {
     if !serve::run(listener, app, limits, state.stopping.clone()).await {
         tracing::warn!("some requests didn't finish in time and were cut off");
     }
+    answered.start();
     let workers = async {
-        let _ = tokio::join!(housekeeping, google, state.google.finish());
+        let _ = tokio::join!(housekeeping, google, access, state.google.finish());
     };
     if tokio::time::timeout(std::time::Duration::from_secs(10), workers)
         .await
