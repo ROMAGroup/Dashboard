@@ -63,6 +63,15 @@ impl AppState {
         let has_users: bool = db
             .with(|c| Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))?))
             .map_err(|e| format!("{e:?}"))?;
+        let tokens: Vec<String> = db
+            .with(|c| {
+                let mut stmt = c.prepare("SELECT token_hash FROM project_tokens")?;
+                let hashes = stmt.query_map([], |r| r.get(0))?;
+                Ok(hashes.collect::<Result<_, _>>()?)
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        let strangers = health::public::Strangers::default();
+        strangers.has_tokens(tokens);
         let setup_code = if has_users {
             None
         } else {
@@ -93,7 +102,7 @@ impl AppState {
             wrong_passwords: Arc::default(),
             setup_code: Arc::new(Mutex::new(setup_code)),
             http,
-            strangers: Arc::default(),
+            strangers: Arc::new(strangers),
             google: Arc::default(),
             crowd: Arc::default(),
             stopping: Default::default(),

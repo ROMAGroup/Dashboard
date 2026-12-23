@@ -32,6 +32,7 @@ use super::engine::{self, Evaluation, Status};
 use super::oidc::Refusal;
 use super::policy::Policy;
 use super::store::{self, Auth, Project};
+use super::uploads::{IngestToken, Limits, Upload};
 use crate::AppState;
 use crate::activity::{self, Act};
 use crate::auth::{self, CurrentUser};
@@ -97,7 +98,7 @@ impl RateLimiter {
     }
 }
 
-const TEN_MIN: StdDuration = StdDuration::from_secs(600);
+pub(super) const TEN_MIN: StdDuration = StdDuration::from_secs(600);
 const HOUR: StdDuration = StdDuration::from_secs(3600);
 /// Reports are small summaries; anything bigger is a mistake or an attack.
 pub const MAX_REPORT_BYTES: usize = 512 * 1024;
@@ -800,7 +801,7 @@ pub async fn checks(
 
 /// Who sent a report, before what it says is looked at.
 enum Sender {
-    Token { token_id: i64, project_id: i64 },
+    Token(IngestToken),
     Github(Box<super::oidc::GithubClaims>),
 }
 
@@ -821,62 +822,36 @@ pub async fn ingest(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Response> {
-    let ip = auth::client_network(&headers, peer, state.config.trust_proxy);
-    let fail_key = format!("authfail:{ip}");
-    if !state
-        .ingest_limiter
-        .allow(&format!("ip:{ip}"), 600, TEN_MIN)
-        || state.ingest_limiter.count(&fail_key, TEN_MIN) >= 30
-    {
-        return Err(AppError::TooManyRequests);
-    }
-    let denied = |e: AppError| {
-        if matches!(e, AppError::Auth(_) | AppError::Denied(_)) {
-            state.ingest_limiter.allow(&fail_key, usize::MAX, TEN_MIN);
-        }
-        e
+    let limits = Limits {
+        route: "",
+        uploads: 600,
+        refusals: 30,
     };
+    let upload = Upload::new(&state, limits, &headers, peer);
     if body.len() > MAX_REPORT_BYTES {
-        return Err(AppError::bad(format!(
+        return Err(upload.refuse(AppError::bad(format!(
             "The report is {} KB; the limit is {} KB. Send summaries, not logs.",
             body.len() / 1024,
             MAX_REPORT_BYTES / 1024
-        )));
+        ))));
     }
-    let token = bearer(&headers).ok_or_else(|| {
-        denied(AppError::Auth(
-            "Send the report with Authorization: Bearer <GitHub Actions OIDC token or project ingest token>.".into(),
-        ))
-    })?;
+    let token = upload.bearer(
+        &headers,
+        "Send the report with Authorization: Bearer <GitHub Actions OIDC token or project ingest token>.",
+    )?;
     // The token first: reading and cleaning a report takes time, which a
     // stranger can't have.
     let sender = if token.starts_with("rdt_") {
-        let hash = crypto::hash_token(&token);
-        let found = state
-            .db
-            .read(move |c| {
-                Ok(c.query_row(
-                    "SELECT t.id, t.project_id FROM project_tokens t
-                     WHERE t.token_hash = ?1 AND t.scope = 'ingest' AND t.revoked_at IS NULL",
-                    [&hash],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?)
-            })
-            .await?;
-        let (token_id, project_id) = found.ok_or_else(|| {
-            denied(AppError::Auth(
-                "That ingest token isn't valid or was revoked.".into(),
-            ))
-        })?;
-        Sender::Token {
-            token_id,
-            project_id,
-        }
+        let token = upload.ingest_token(&token).await?;
+        upload.is_from(&format!("token {}", token.id))?;
+        Sender::Token(token)
     } else {
         let claims = state.oidc.verify(&state.http, &token).await;
-        Sender::Github(Box::new(claims.map_err(|r| denied(r.into()))?))
+        let claims = claims.map_err(|r| upload.refuse(r.into()))?;
+        upload.is_from(&format!("repository {}", claims.repository_id))?;
+        Sender::Github(Box::new(claims))
     };
+    let denied = |e: AppError| upload.refuse(e);
     let mut report: Report = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad(format!("The report isn't valid: {e}")))?;
     report.sanitize();
@@ -900,17 +875,14 @@ pub async fn ingest(
         .read(move |c| store::project_by_slug(c, &slug))
         .await?;
     let (auth, project) = match sender {
-        Sender::Token {
-            token_id,
-            project_id,
-        } => {
-            let p = named.filter(|p| p.id == project_id).ok_or_else(|| {
+        Sender::Token(token) => {
+            let p = named.filter(|p| p.id == token.project_id).ok_or_else(|| {
                 denied(AppError::Denied(format!(
                     "This token can't report for project {:?}.",
                     report.project
                 )))
             })?;
-            (Auth::Token { token_id }, p)
+            (Auth::Token { token_id: token.id }, p)
         }
         Sender::Github(claims) => {
             let cant = || {
@@ -1575,6 +1547,10 @@ pub async fn create_token(
     Json(input): Json<TokenInput>,
 ) -> AppResult<Json<Value>> {
     user.require("projects.manage")?;
+    let token = format!("rdt_{}", crypto::random_token());
+    // Before it is saved, so that it is known from the moment it works.
+    let hash = crypto::hash_token(&token);
+    state.strangers.has_tokens([hash.clone()]);
     state
         .db
         .call(move |conn| {
@@ -1586,11 +1562,10 @@ pub async fn create_token(
             if !matches!(input.scope.as_str(), "ingest" | "read") {
                 return Err(AppError::bad("Scope must be ingest or read."));
             }
-            let token = format!("rdt_{}", crypto::random_token());
             let tx = conn.transaction()?;
             tx.execute(
                 "INSERT INTO project_tokens (project_id, name, scope, token_hash, created_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![p.id, name, input.scope, crypto::hash_token(&token), user.id, now()],
+                params![p.id, name, input.scope, hash, user.id, now()],
             )?;
             activity::log(&tx, Some(user.id), Act::admin("project.token_created", &p.name, format!("{} token \"{name}\"", input.scope)))?;
             tx.commit()?;

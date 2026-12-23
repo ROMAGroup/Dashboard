@@ -167,12 +167,15 @@ the badge (status only), so rotate the key to revoke old links.
   reports are kept for good unless `HEALTH_KEEP_DAYS` is set: then those older
   than that go, except on each project's newest 60 commits.
 - **Limits.** 512 KB per report, 500 suites, 200 failures, 600 reports per
-  network (an IPv4 address or an IPv6 /64) per 10 minutes and 1,200 per project
-  per hour, and 30 failed authentications per network in 10 minutes before a 429. A project's reports may add `HEALTH_DAILY_MB` a day
+  token or repository in 10 minutes and 1,200 per project per hour. Reports
+  without a right token count for their network (an IPv4 address or an IPv6
+  /64): after 30 refused in 10 minutes each further one gets 429, and a made-up
+  token isn't looked up any more. A right one gets through whatever others do
+  from the same address. A project's reports may add `HEALTH_DAILY_MB` a day
   (UTC). Reports must be generated within 24 hours. A token is checked before
-  its report is read. When GitHub's signing keys can't be fetched the answer
-  is 503, it counts against nobody, and the next fetch waits 5 seconds, then
-  10, 20... up to 5 minutes; the uploader tries again by itself.
+  its report is read. When GitHub's signing keys can't be fetched the answer is
+  503, it counts against nobody, and the next fetch waits 5 seconds, then 10,
+  20... up to 5 minutes; the uploader tries again by itself.
 
 ## Configuration
 | Variable | Default |

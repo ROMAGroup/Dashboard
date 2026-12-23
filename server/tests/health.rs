@@ -856,10 +856,11 @@ async fn ingest_is_size_and_rate_limited() {
     // Repeated bad credentials from one address get blocked.
     let rep = report("engine", &sha('a'), "1", 0, "2026-11-01T10:00:00Z");
     for _ in 0..30 {
-        ingest(&app, "rdt_wrong", &rep).await;
+        let r = ingest(&app, "rdt_wrong", &rep).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     }
     assert_eq!(
-        ingest(&app, &token, &rep).await.status,
+        ingest(&app, "rdt_wrong", &rep).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
 }
@@ -1098,7 +1099,7 @@ async fn reports_are_limited_by_age_address_and_project() {
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
     let r = ingest(&app, &token, &rep).await;
-    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "one address");
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "one sender");
 }
 
 /// A team's project is for that team, and for those who see every team's.
@@ -1239,6 +1240,10 @@ async fn a_refused_stranger_does_not_touch_the_database() {
     for i in 0..240 {
         assert_eq!(get(&made_up).await.status, 401, "{i}");
     }
+    for i in 0..30 {
+        let r = ingest(&app, "rdt_made_up", &json!({})).await;
+        assert_eq!(r.status, 401, "{i}");
+    }
     // Every connection that reads is busy.
     let (let_go, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
@@ -1262,6 +1267,9 @@ async fn a_refused_stranger_does_not_touch_the_database() {
         let refused = tokio::time::timeout(soon, get(headers)).await;
         assert_eq!(refused.expect("waited for the database").status, 429);
     }
+    let upload = json!({});
+    let refused = tokio::time::timeout(soon, ingest(&app, "rdt_made_up", &upload)).await;
+    assert_eq!(refused.expect("waited for the database").status, 429);
     drop(let_go);
     // The right ones from the same address go on.
     assert_eq!(get(&right).await.status, 200);
@@ -1624,4 +1632,89 @@ async fn old_reports_go_only_when_asked_and_never_the_newest() {
     let newest = WINDOW as i64;
     assert_eq!(kept(30, 1000), (25, (newest, 3, newest + 3)));
     assert_eq!(kept(30, 1000).0, 0);
+}
+
+/// Whoever shares an address with someone who guesses, or floods, still gets
+/// a right token's upload in, also one that was never used and right after a
+/// start. The one who guesses gets nothing for free.
+#[tokio::test]
+async fn a_right_token_gets_through_whatever_its_neighbours_do() {
+    let dir = std::env::temp_dir().join(format!("dash-right-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let gh = fake_github().await;
+    let mut cfg = Config::for_tests();
+    cfg.database_path = dir.join("t.sqlite3");
+    cfg.health.oidc_jwks_url = gh.jwks_url.clone();
+    let start = || {
+        let state = AppState::new(cfg.clone()).unwrap();
+        (router(state.clone()), state)
+    };
+    let (app, state) = start();
+    let cookie = admin(&app).await;
+    let old = setup_project(&app, &cookie, "engine", "public").await;
+    let token = async |app: &Router, scope: &str| {
+        let body = json!({ "name": "later", "scope": scope });
+        let path = "/api/projects/engine/tokens";
+        let r = as_admin(app, &cookie, "POST", path, body).await;
+        r.body["token"].as_str().unwrap().to_string()
+    };
+    let (read, revoked) = (token(&app, "read").await, token(&app, "ingest").await);
+    let gone = "UPDATE project_tokens SET revoked_at = created_at
+                WHERE id = (SELECT MAX(id) FROM project_tokens)";
+    state.db.with(|c| Ok(c.execute(gone, [])?)).unwrap();
+    drop((app, state));
+
+    let (app, _) = start();
+    let rep = |run: &str| {
+        let mut rep = report("engine", &sha('a'), run, 0, "2026-11-01T10:00:00Z");
+        rep["generated_at"] = json!(chrono::Utc::now().to_rfc3339());
+        rep
+    };
+    // More than the refusals, and than the uploads, that one address may have.
+    for i in 0..650 {
+        let r = ingest(&app, "rdt_made_up", &json!({})).await;
+        assert_eq!(r.status.as_u16(), if i < 30 { 401 } else { 429 }, "{i}");
+    }
+    assert_eq!(
+        ingest(&app, &old, &rep("1")).await.status,
+        201,
+        "not used since the start"
+    );
+    let new = token(&app, "ingest").await;
+    assert_eq!(
+        ingest(&app, &new, &rep("2")).await.status,
+        201,
+        "made just now"
+    );
+    let by_github = sign(&gh, &claims("right", &sha('a'), "3"));
+    let r = ingest(&app, &by_github, &gh_report(&sha('a'), "3", 0)).await;
+    assert_eq!(r.status, 201, "GitHub's: {}", r.text);
+    // What isn't right says no more than any other guess.
+    let mut elsewhere = rep("4");
+    elsewhere["project"] = json!("another");
+    let mut forged = claims("forged", &sha('a'), "9");
+    forged["aud"] = json!("https://elsewhere.example");
+    for (token, body) in [
+        (&revoked, rep("5")),
+        (&old, elsewhere),
+        (&sign(&gh, &forged), rep("9")),
+    ] {
+        assert_eq!(ingest(&app, token, &body).await.status, 429);
+    }
+
+    // Reading, the same.
+    let see = async |token: &str| {
+        let token = format!("Bearer {token}");
+        let headers = [("authorization", token.as_str())];
+        send(&app, "GET", "/v1/projects", &headers, None)
+            .await
+            .status
+    };
+    for _ in 0..240 {
+        see("rdt_made_up").await;
+    }
+    assert_eq!(see("rdt_made_up").await, 429);
+    assert_eq!(see(&read).await, 200, "never used before");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

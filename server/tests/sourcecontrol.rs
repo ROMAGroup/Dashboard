@@ -643,7 +643,7 @@ fn seed_demo_fills_the_sourcecontrol_tab_without_names_in_ids() {
     .unwrap();
 }
 
-/// Bad tokens and floods are stopped by address, and one project's machines
+/// Bad tokens are stopped by address, floods by token, and one project's machines
 /// can't fill the store without end.
 #[tokio::test]
 async fn snapshot_uploads_are_limited() {
@@ -662,8 +662,11 @@ async fn snapshot_uploads_are_limited() {
         let r = post(&app, "rdt_wrongwrongwrongwrongwrong", &good).await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     }
-    let r = post(&app, &ingest, &good).await;
+    let r = post(&app, "rdt_wrongwrongwrongwrongwrong", &good).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "bad tokens");
+    // A right one from the same address isn't held up by them.
+    let r = post(&app, &ingest, &good).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
 
     let (_, app, ingest) = set_up().await;
     for _ in 0..600 {
@@ -671,7 +674,7 @@ async fn snapshot_uploads_are_limited() {
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
     let r = post(&app, &ingest, &good).await;
-    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "one address");
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "one sender");
 
     let (state, app, ingest) = set_up().await;
     assert_eq!(post(&app, &ingest, &good).await.status, StatusCode::CREATED);

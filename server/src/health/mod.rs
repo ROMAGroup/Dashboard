@@ -5,6 +5,7 @@
 //! - `badge` draws (pure, deterministic SVG).
 //! - `store` reads and writes the database.
 //! - `oidc` verifies GitHub Actions identity tokens.
+//! - `uploads` limits how often reports come, by who sends them.
 //! - `routes` is the HTTP surface: `/v1`, the badge paths, and `/api/projects`.
 
 pub mod badge;
@@ -15,3 +16,4 @@ pub mod public;
 pub mod routes;
 pub mod seed;
 pub mod store;
+pub mod uploads;
