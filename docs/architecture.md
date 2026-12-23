@@ -173,6 +173,27 @@ answer is 503 with `Retry-After`. Known places have a second 32, so strangers
 can't fill the queue for them. An attempt told to come back doesn't count for
 the account, only for the network it came from.
 
+## Connections, requests and stopping
+`serve::run` accepts connections itself, on hyper, because `axum::serve` sets
+no limits. At most 512 at once, and 100 from one network when no proxy is
+trusted; more are closed at once. A request's head must arrive in 15 seconds,
+which is also how long an idle connection stays. Behind a trusted proxy both
+are 150 seconds, so the proxy is the one to close connections it keeps. A
+client that takes nothing of its answer for 30 seconds is cut off. The system
+buffers 128 KB of an answer, so someone reading less than about 7 KB a second
+can look like that too.
+
+Behind a proxy all connections are the proxy's, so `serve::share` limits
+requests: 448 at once, 100 from one network, and 503 with `Retry-After` past
+that. A request holds its place until its answer is read. Its body has 15
+seconds to arrive, and the whole request 30 to be answered. `/api/health` is
+answered whatever else is going on. For both limits an IPv6 /48 is one network.
+
+Ctrl-C and SIGTERM (on Windows also closing the window and shutting down) stop
+new connections, give running requests 20 seconds, tell the background work to
+stop, and move the write-ahead log into the database file. A second signal
+ends the program at once.
+
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row. Edits send
 `expected_updated_at`; a stale edit gets 409 so two people can't silently

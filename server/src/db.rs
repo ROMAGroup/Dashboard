@@ -98,6 +98,18 @@ impl Db {
         .map_err(|e| AppError::internal(format!("db task: {e}")))?
     }
 
+    /// Moves everything out of the write-ahead log into the database file, so
+    /// that a stopped server leaves one complete file.
+    pub fn checkpoint(&self) -> AppResult<()> {
+        self.with(|c| {
+            let blocked: bool = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if blocked {
+                return Err(AppError::internal("another program is using the database"));
+            }
+            Ok(())
+        })
+    }
+
     /// Synchronous access for CLI commands and tests.
     pub fn with<R>(&self, f: impl FnOnce(&mut Connection) -> AppResult<R>) -> AppResult<R> {
         let mut conn = self.lock();
@@ -219,5 +231,20 @@ mod tests {
             ),
             Vec::<String>::new()
         );
+    }
+
+    /// Even while another handle keeps the database open.
+    #[test]
+    fn a_checkpoint_leaves_everything_in_one_file() {
+        let dir = std::env::temp_dir().join(format!("dash-checkpoint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.sqlite3");
+        let wal = || std::fs::metadata(dir.join("t.sqlite3-wal")).unwrap().len();
+        let db = Db::open(&path).unwrap();
+        assert!(wal() > 0);
+        db.clone().checkpoint().unwrap();
+        assert_eq!(wal(), 0);
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

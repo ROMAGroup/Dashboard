@@ -1,9 +1,8 @@
 use std::io::Read;
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use dashboard_server::config::Config;
-use dashboard_server::{AppState, crypto, db, router};
+use dashboard_server::{AppState, crypto, db, router, serve};
 use rusqlite::params;
 
 const USAGE: &str = "dashboard-server: the ROMA Dashboard server
@@ -41,7 +40,7 @@ async fn main() {
         Err(e) => fail(&format!("configuration error: {e}")),
     };
     match cmd.as_str() {
-        "serve" => serve(config).await,
+        "serve" => run(config).await,
         "create-admin" => create_admin(config),
         "seed-demo" => seed_demo(config),
         other => fail(&format!("unknown command {other:?}\n\n{USAGE}")),
@@ -59,7 +58,7 @@ fn rand_key() -> [u8; 32] {
     k
 }
 
-async fn serve(config: Config) {
+async fn run(config: Config) {
     if !config.cookie_secure {
         tracing::warn!(
             "DASHBOARD_COOKIE_SECURE is off. Only do this for local development over plain HTTP."
@@ -71,6 +70,7 @@ async fn serve(config: Config) {
         );
     }
     let bind = config.bind;
+    let limits = serve::Limits::new(config.trust_proxy);
     let state = AppState::new(config).unwrap_or_else(|e| fail(&format!("startup failed: {e}")));
     if let Some(code) = state.current_setup_code() {
         tracing::warn!(
@@ -82,10 +82,14 @@ async fn serve(config: Config) {
     // software-health details past their retention.
     let db = state.db.clone();
     let retention = state.config.health.detail_retention_days;
-    tokio::spawn(async move {
+    let stopping = state.stopping.clone();
+    let housekeeping = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
         loop {
-            tick.tick().await;
+            tokio::select! {
+                () = stopping.wait() => return,
+                _ = tick.tick() => {}
+            }
             let _ = db
                 .call(move |c| {
                     let n = db::now();
@@ -101,22 +105,40 @@ async fn serve(config: Config) {
                 .await;
         }
     });
-    tokio::spawn(dashboard_server::google::background(state.clone()));
+    let google = tokio::spawn(dashboard_server::google::background(state.clone()));
 
-    let app = router(state);
+    let app = router(state.clone());
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .unwrap_or_else(|e| fail(&format!("cannot bind {bind}: {e}")));
     tracing::info!("listening on http://{bind}");
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await
-    .unwrap_or_else(|e| fail(&format!("server error: {e}")));
+    let stopping = state.stopping.clone();
+    let mut signals = serve::StopSignals::listen()
+        .unwrap_or_else(|e| fail(&format!("cannot listen for the signal to stop: {e}")));
+    tokio::spawn(async move {
+        signals.next().await;
+        tracing::info!("stopping: finishing what runs. Once more ends it at once.");
+        stopping.start();
+        signals.next().await;
+        tracing::warn!("stopped at once; what ran was cut off");
+        std::process::exit(1);
+    });
+    if !serve::run(listener, app, limits, state.stopping.clone()).await {
+        tracing::warn!("some requests didn't finish in time and were cut off");
+    }
+    let workers = async {
+        let _ = tokio::join!(housekeeping, google, state.google.finish());
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(10), workers)
+        .await
+        .is_err()
+    {
+        tracing::warn!("background work didn't finish in time");
+    }
+    match state.db.checkpoint() {
+        Ok(()) => tracing::info!("stopped"),
+        Err(e) => tracing::warn!(?e, "stopped; the write-ahead log stays beside the database"),
+    }
 }
 
 fn create_admin(config: Config) {

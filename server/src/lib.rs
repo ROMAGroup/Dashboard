@@ -16,6 +16,7 @@ pub mod passwords;
 pub mod routes;
 pub mod security;
 pub mod seed;
+pub mod serve;
 pub mod sourcecontrol;
 
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,8 @@ pub struct AppState {
     pub oidc: Arc<health::oidc::OidcVerifier>,
     pub ingest_limiter: Arc<health::routes::RateLimiter>,
     pub google: Arc<google::Turns>,
+    pub crowd: Arc<serve::Crowd>,
+    pub stopping: serve::Stopping,
 }
 
 impl AppState {
@@ -83,6 +86,8 @@ impl AppState {
             setup_code: Arc::new(Mutex::new(setup_code)),
             http,
             google: Arc::default(),
+            crowd: Arc::default(),
+            stopping: Default::default(),
         })
     }
 
@@ -124,6 +129,7 @@ pub fn router(state: AppState) -> Router {
         state.clone(),
         security::csrf_guard,
     ))
+    .layer(middleware::from_fn_with_state(state.clone(), serve::share))
     .layer(middleware::from_fn_with_state(
         state.clone(),
         security::hsts,

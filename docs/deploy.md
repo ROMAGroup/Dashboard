@@ -30,15 +30,44 @@ User=roma-dashboard
 EnvironmentFile=/etc/roma-dashboard.env
 ExecStart=/opt/roma-dashboard/dashboard-server serve
 Restart=on-failure
+# SIGTERM finishes running requests and closes the database, in under 35 s.
+TimeoutStopSec=45
+# Connections and the database's files. The app itself stops at 512 connections.
+LimitNOFILE=4096
+# New files are the service user's alone.
+UMask=0077
+StateDirectory=roma-dashboard
+StateDirectoryMode=0700
 NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/roma-dashboard
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+`StateDirectory` makes `/var/lib/roma-dashboard`, the one folder the service
+can write to. `systemd-analyze security roma-dashboard` scores the unit.
 
 ## HTTPS
 Put a reverse proxy in front. Caddy gets certificates automatically:
