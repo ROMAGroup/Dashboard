@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entry } from "../types";
 import { Goals } from "./Goals";
-import { historyPath } from "./History";
 import { KindList } from "./KindList";
 import { Timeline } from "./Timeline";
 
@@ -69,12 +68,4 @@ it("keeps an open part of a finished goal on the Active list", () => {
     { id: 2, kind: "goal", title: "late", status: "off_track", parent_id: 1 },
   ];
   expect(titles(<Goals />)).toEqual(["late"]);
-});
-
-describe("history", () => {
-  it("shows sign-ins whatever team is picked, and changes of that team", () => {
-    const team = (path: string) => `${path}&team=2`;
-    expect(historyPath("", false, team)).toBe("/activity?limit=100&team=2");
-    expect(historyPath("7", true, team)).toBe("/activity?limit=100&actor=7&access=true");
-  });
 });

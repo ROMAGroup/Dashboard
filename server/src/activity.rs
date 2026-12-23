@@ -46,23 +46,12 @@ impl<'a> Act<'a> {
 }
 
 pub fn log(conn: &Connection, actor: Option<i64>, a: Act<'_>) -> AppResult<()> {
-    log_about(conn, actor, None, a)
-}
-
-/// `about` is whose account something happened to that they didn't do.
-pub fn log_about(
-    conn: &Connection,
-    actor: Option<i64>,
-    about: Option<i64>,
-    a: Act<'_>,
-) -> AppResult<()> {
     conn.execute(
-        "INSERT INTO activity (at, actor_id, about_id, action, entry_id, entry_kind, entry_title, visibility, team_id, detail)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO activity (at, actor_id, action, entry_id, entry_kind, entry_title, visibility, team_id, detail)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             now(),
             actor,
-            about,
             a.action,
             a.entry_id,
             a.entry_kind,

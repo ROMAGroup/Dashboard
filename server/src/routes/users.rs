@@ -14,7 +14,6 @@ use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
 use crate::routes::account::{clean_name, normalize_email};
 use crate::routes::positions::ensure_can_seat_all;
-use crate::routes::{ensure_unchanged, version};
 
 const INVITE_DAYS: i64 = 7;
 const RESET_HOURS: i64 = 24;
@@ -29,7 +28,6 @@ pub struct UserOut {
     disabled: bool,
     last_login_at: Option<String>,
     created_at: String,
-    version: i64,
     /// Positions held now.
     positions: Vec<auth::HeldPosition>,
 }
@@ -43,7 +41,7 @@ pub async fn list(
         .db
         .read(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, email, title, role, disabled, last_login_at, created_at, version FROM users ORDER BY name COLLATE NOCASE",
+                "SELECT id, name, email, title, role, disabled, last_login_at, created_at FROM users ORDER BY name COLLATE NOCASE",
             )?;
             let rows = stmt
                 .query_map([], |r| {
@@ -56,7 +54,6 @@ pub async fn list(
                         disabled: r.get(5)?,
                         last_login_at: r.get(6)?,
                         created_at: r.get(7)?,
-                        version: r.get(8)?,
                         positions: vec![],
                     })
                 })?
@@ -89,9 +86,6 @@ pub struct UpdateUser {
     title: String,
     role: String,
     disabled: bool,
-    /// The `version` the editor started from.
-    #[serde(default)]
-    expected_version: Option<i64>,
 }
 
 pub async fn update(
@@ -113,7 +107,6 @@ pub async fn update(
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            ensure_unchanged(&tx, "users", "id", id, input.expected_version)?;
             // Nobody can hand out, or take away, more power than they have.
             ensure_can_grant(&tx, &user, &role)?;
             ensure_can_grant(&tx, &user, &old_role)?;
@@ -190,7 +183,7 @@ pub async fn update(
                 )?;
             }
             tx.commit()?;
-            Ok(Json(json!({ "ok": true, "version": version(conn, "users", "id", id)? })))
+            Ok(Json(json!({ "ok": true })))
         })
         .await
 }

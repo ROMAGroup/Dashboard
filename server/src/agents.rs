@@ -9,19 +9,19 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
+use std::time::Duration as StdDuration;
 
 use crate::AppState;
-use crate::auth::CurrentUser;
+use crate::auth::{self, CurrentUser};
 use crate::db::ts;
 use crate::error::{AppError, AppResult};
-use crate::health::uploads::{Limits, Upload};
 
 pub const SCHEMA: &str = "roma.agent-scoreboard/1";
 /// Snapshots kept; older ones are deleted. Each is a few hundred KB at most.
@@ -224,6 +224,17 @@ pub fn api() -> Router<AppState> {
     Router::new().route("/agents", get(latest))
 }
 
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = v.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| token.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+const TEN_MIN: StdDuration = StdDuration::from_secs(600);
+
 /// `POST /v1/agent-scores`: a scoreboard from the configured repository's
 /// `main` branch, scheduled or run by hand, proven by GitHub OIDC.
 pub async fn ingest(
@@ -232,30 +243,37 @@ pub async fn ingest(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    let limits = Limits {
-        route: "agents-",
-        uploads: 30,
-        refusals: 10,
+    let ip = auth::client_network(&headers, peer, state.config.trust_proxy);
+    let fail_key = format!("agents-authfail:{ip}");
+    if !state
+        .ingest_limiter
+        .allow(&format!("agents-ip:{ip}"), 30, TEN_MIN)
+        || state.ingest_limiter.count(&fail_key, TEN_MIN) >= 10
+    {
+        return Err(AppError::TooManyRequests);
+    }
+    let denied = |e: AppError| {
+        state.ingest_limiter.allow(&fail_key, usize::MAX, TEN_MIN);
+        e
     };
-    let upload = Upload::new(&state, limits, &headers, peer);
-    let denied = |e: AppError| upload.refuse(e);
     let Some(repo) = state.config.health.agent_scores_repo.clone() else {
         return Err(AppError::Unavailable(
             "The agent scoreboard isn't set up here. Set AGENT_SCORES_REPOSITORY.".into(),
         ));
     };
     if body.len() > MAX_BYTES {
-        return Err(denied(AppError::bad("The scoreboard is over 1 MB.")));
+        return Err(AppError::bad("The scoreboard is over 1 MB."));
     }
-    let token = upload.bearer(
-        &headers,
-        "Send the scoreboard with Authorization: Bearer <GitHub Actions OIDC token>.",
-    )?;
+    let token = bearer(&headers).ok_or_else(|| {
+        denied(AppError::Auth(
+            "Send the scoreboard with Authorization: Bearer <GitHub Actions OIDC token>.".into(),
+        ))
+    })?;
     let claims = state
         .oidc
         .verify(&state.http, &token)
         .await
-        .map_err(|r| denied(r.into()))?;
+        .map_err(|m| denied(AppError::Auth(m)))?;
     if !claims.repository.eq_ignore_ascii_case(&repo) {
         return Err(denied(AppError::Denied(format!(
             "Only {repo} can send the agent scoreboard."
@@ -278,7 +296,6 @@ pub async fn ingest(
             "Only the scheduled or manual run on main can send the scoreboard.".into(),
         )));
     }
-    upload.is_from("main")?;
     let mut board: Scoreboard = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad(format!("The scoreboard isn't valid: {e}")))?;
     board.validate().map_err(AppError::bad)?;
@@ -331,12 +348,20 @@ pub async fn ingest(
             Ok(id)
         })
         .await
-        // A token that was used before proves nothing.
-        .map_err(|e| match e {
-            AppError::Conflict(_) => denied(e),
-            e => e,
-        })?;
+        .map_err(denied_if_conflict(&state, &fail_key))?;
     Ok((StatusCode::CREATED, Json(json!({ "ok": true, "id": id }))))
+}
+
+fn denied_if_conflict<'a>(
+    state: &'a AppState,
+    fail_key: &'a str,
+) -> impl Fn(AppError) -> AppError + 'a {
+    move |e| {
+        if matches!(e, AppError::Conflict(_)) {
+            state.ingest_limiter.allow(fail_key, usize::MAX, TEN_MIN);
+        }
+        e
+    }
 }
 
 /// `GET /api/agents`: the newest scoreboard, for anyone signed in. It holds

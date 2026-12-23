@@ -390,7 +390,6 @@ fn check_walk(walked: &[(String, Res)], usual: u16, listed: &[(&str, u16)]) {
 /// projects; this one belongs to a team, so it must look missing.
 const OPEN: &[(&str, u16)] = &[
     ("GET /api/health", 200),
-    ("GET /api/ready", 200),
     ("GET /api/meta", 200),
     ("GET /api/setup", 200),
     ("POST /api/setup", 403),

@@ -12,7 +12,6 @@ use crate::activity::{self, Act};
 use crate::auth::{self, ADMIN_ROLE, CurrentUser, PERMISSIONS};
 use crate::db::now;
 use crate::error::{AppError, AppResult};
-use crate::routes::{ensure_unchanged, version};
 
 #[derive(Serialize)]
 pub struct RoleOut {
@@ -24,13 +23,12 @@ pub struct RoleOut {
     /// The admin role always has every permission and can't be changed.
     locked: bool,
     user_count: i64,
-    version: i64,
 }
 
 fn load_roles(conn: &Connection) -> AppResult<Vec<RoleOut>> {
     let mut stmt = conn.prepare(
         "SELECT r.key, r.name, r.description, r.permissions, r.builtin,
-                (SELECT COUNT(*) FROM users u WHERE u.role = r.key AND u.disabled = 0), r.version
+                (SELECT COUNT(*) FROM users u WHERE u.role = r.key AND u.disabled = 0)
          FROM roles r
          ORDER BY r.builtin DESC, CASE r.key WHEN 'admin' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, r.name COLLATE NOCASE",
     )?;
@@ -45,7 +43,6 @@ fn load_roles(conn: &Connection) -> AppResult<Vec<RoleOut>> {
                 description: r.get(2)?,
                 builtin: r.get(4)?,
                 user_count: r.get(5)?,
-                version: r.get(6)?,
                 key,
             })
         })?
@@ -77,9 +74,6 @@ pub struct RoleInput {
     description: String,
     #[serde(default)]
     permissions: Vec<String>,
-    /// The `version` the editor started from.
-    #[serde(default)]
-    expected_version: Option<i64>,
 }
 
 fn clean(input: &RoleInput) -> AppResult<(String, String, Vec<String>)> {
@@ -193,7 +187,6 @@ pub async fn update(
                 .ok_or(AppError::NotFound)?;
             // Can't weaken a role that is more powerful than you, either.
             ensure_can_grant(&user, &auth::role_permissions(&key, &stored))?;
-            ensure_unchanged(conn, "roles", "key", &key, input.expected_version)?;
             let name = if builtin { old_name } else { name };
             let tx = conn.transaction()?;
             tx.execute(
@@ -217,9 +210,7 @@ pub async fn update(
                 Act::admin("role.updated", &name, perms.join(", ")),
             )?;
             tx.commit()?;
-            Ok(Json(
-                json!({ "ok": true, "version": version(conn, "roles", "key", &key)? }),
-            ))
+            Ok(Json(json!({ "ok": true })))
         })
         .await
 }

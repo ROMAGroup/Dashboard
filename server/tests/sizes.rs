@@ -255,8 +255,7 @@ async fn an_export_is_written_as_it_is_read_from_one_moment() {
     assert_eq!(export["format"], "roma-dashboard-export");
     assert_eq!(export["entries"].as_array().unwrap().len(), 400);
     assert!(export["users"][0].get("password_hash").is_none());
-    // The first admin, and this export itself. Not the note.
-    assert_eq!(export["activity"].as_array().unwrap().len(), 2);
+    assert_eq!(export["activity"].as_array().unwrap().len(), 1);
 
     // Someone who leaves halfway frees the place for the next one.
     drop(s.send("GET", "/api/admin/export", None).await);

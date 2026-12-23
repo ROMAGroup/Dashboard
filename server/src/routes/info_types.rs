@@ -14,7 +14,6 @@ use crate::auth::CurrentUser;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
 use crate::routes::entries::{clean_date, clean_url};
-use crate::routes::{ensure_unchanged, version};
 
 pub const FIELD_TYPES: &[&str] = &[
     "text", "longtext", "number", "date", "url", "select", "checkbox", "person",
@@ -40,7 +39,6 @@ pub struct InfoType {
     description: String,
     fields: Vec<FieldDef>,
     entry_count: i64,
-    version: i64,
 }
 
 pub fn fields(conn: &Connection, id: i64) -> AppResult<Vec<FieldDef>> {
@@ -139,8 +137,7 @@ pub async fn list(
         .read(move |conn| {
             let sql = format!(
                 "SELECT t.id, t.name, t.description, t.fields,
-                    (SELECT COUNT(*) FROM entries e WHERE e.info_type_id = t.id AND e.archived_at IS NULL AND {}),
-                    t.version
+                    (SELECT COUNT(*) FROM entries e WHERE e.info_type_id = t.id AND e.archived_at IS NULL AND {})
                  FROM info_types t ORDER BY t.name COLLATE NOCASE",
                 user.visibility_sql("e")
             );
@@ -154,7 +151,6 @@ pub async fn list(
                         description: r.get(2)?,
                         fields: serde_json::from_str(&f).unwrap_or_default(),
                         entry_count: r.get(4)?,
-                        version: r.get(5)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -169,9 +165,6 @@ pub struct InfoTypeInput {
     #[serde(default)]
     description: String,
     fields: Vec<FieldDef>,
-    /// The `version` the editor started from.
-    #[serde(default)]
-    expected_version: Option<i64>,
 }
 
 fn clean(input: InfoTypeInput) -> AppResult<(String, String, String)> {
@@ -269,12 +262,10 @@ pub async fn update(
     Json(input): Json<InfoTypeInput>,
 ) -> AppResult<Json<Value>> {
     user.require("info_types.manage")?;
-    let expected = input.expected_version;
     let (name, description, fields) = clean(input)?;
     state
         .db
         .write(move |conn| {
-            ensure_unchanged(conn, "info_types", "id", id, expected)?;
             let n = conn.execute(
                 "UPDATE info_types SET name = ?1, description = ?2, fields = ?3 WHERE id = ?4",
                 params![name, description, fields, id],
@@ -287,9 +278,7 @@ pub async fn update(
                 Some(user.id),
                 Act::admin("info_type.updated", &name, String::new()),
             )?;
-            Ok(Json(
-                json!({ "ok": true, "version": version(conn, "info_types", "id", id)? }),
-            ))
+            Ok(Json(json!({ "ok": true })))
         })
         .await
 }

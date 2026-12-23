@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use tokio::sync::Semaphore;
@@ -34,10 +34,6 @@ const MIGRATIONS: &[(i64, &str)] = &[
         14,
         include_str!("../migrations/0014_versions_and_google_queue.sql"),
     ),
-    (15, include_str!("../migrations/0015_report_usage.sql")),
-    (16, include_str!("../migrations/0016_probe.sql")),
-    (17, include_str!("../migrations/0017_access_rows.sql")),
-    (18, include_str!("../migrations/0018_versions.sql")),
 ];
 
 /// What a migration says. Line ends don't count: Git may change them.
@@ -99,32 +95,6 @@ struct Lane {
     slots: Arc<Semaphore>,
     waiting: AtomicUsize,
     queue: Queue,
-    load: Load,
-}
-
-/// What a lane has done since the start. Times in microseconds.
-#[derive(Default)]
-struct Load {
-    done: AtomicU64,
-    refused: AtomicU64,
-    waited: AtomicU64,
-    longest_wait: AtomicU64,
-    longest_run: AtomicU64,
-}
-
-impl Load {
-    fn json(&self, waiting: usize) -> serde_json::Value {
-        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
-        let ms = |micros: u64| (micros as f64 / 100.0).round() / 10.0;
-        serde_json::json!({
-            "done": n(&self.done),
-            "refused": n(&self.refused),
-            "waiting": waiting,
-            "average_wait_ms": ms(n(&self.waited) / n(&self.done).max(1)),
-            "longest_wait_ms": ms(n(&self.longest_wait)),
-            "longest_run_ms": ms(n(&self.longest_run)),
-        })
-    }
 }
 
 /// A connection in use. It goes back however the work ends.
@@ -147,7 +117,6 @@ impl Lane {
             freed: Condvar::new(),
             waiting: AtomicUsize::new(0),
             queue,
-            load: Load::default(),
         })
     }
 
@@ -192,34 +161,21 @@ impl Lane {
                 self.0.store(true, Ordering::Relaxed);
             }
         }
-        let busy = || {
-            self.load.refused.fetch_add(1, Ordering::Relaxed);
-            AppError::Busy
-        };
         let ahead = self.waiting.fetch_add(1, Ordering::SeqCst);
         let waiting = Waiting(&self.waiting);
         if ahead >= self.queue.waiting {
-            return Err(busy());
+            return Err(AppError::Busy);
         }
-        let asked = Instant::now();
         let slot = tokio::time::timeout(self.queue.wait, self.slots.clone().acquire_owned())
             .await
-            .map_err(|_| busy())?
+            .map_err(|_| AppError::Busy)?
             .map_err(AppError::internal)?;
         drop(waiting);
-        let waited = asked.elapsed().as_micros() as u64;
-        self.load.waited.fetch_add(waited, Ordering::Relaxed);
-        self.load.longest_wait.fetch_max(waited, Ordering::Relaxed);
         let lane = self.clone();
         let _gone = Gone(gone);
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
-            let start = Instant::now();
-            let done = lane.with(f);
-            let ran = start.elapsed().as_micros() as u64;
-            lane.load.done.fetch_add(1, Ordering::Relaxed);
-            lane.load.longest_run.fetch_max(ran, Ordering::Relaxed);
-            done
+            lane.with(f)
         })
         .await
         .map_err(|e| AppError::internal(format!("db task: {e}")))?
@@ -498,15 +454,6 @@ impl Db {
                 self.0.writer.run(gone, only_read).await
             }
         }
-    }
-
-    /// How busy each side is and was, for admins.
-    pub fn load(&self) -> serde_json::Value {
-        let of = |l: &Lane| l.load.json(l.waiting.load(Ordering::SeqCst));
-        serde_json::json!({
-            "write": of(&self.0.writer),
-            "read": self.0.readers.as_deref().map(of),
-        })
     }
 
     /// A connection of its own for one long read, so that it holds none of the

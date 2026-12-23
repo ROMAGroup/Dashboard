@@ -76,7 +76,7 @@ They are shown, not judged: being behind is normal between pulls.
 
 ## Limits
 - At most 1,000 installs per project (a new one past that gets 403), 2,000
-  snapshots per project per hour, 600 per token in 10 minutes.
+  snapshots per project per hour, 600 per address per 10 minutes.
 - Disk space is read with `df` and not yet on Windows; the snapshot says so
   under `not_measured`.
 - The product's "newest version" is the newest any install reports, not a

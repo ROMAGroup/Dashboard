@@ -33,23 +33,9 @@ function baseBody(s: ProjectSettings) {
   return { name: p.name, description: s.description, repo: p.repo, default_branch: p.default_branch, visibility: p.visibility, team_id: p.team_id };
 }
 
-/**
- * The version the details form may save over. The policy and archiving share
- * the project's version, and changing those is no clash with this form: only
- * newer details are.
- */
-export function detailsVersion(opened: ProjectSettings, now: ProjectSettings): number {
-  return JSON.stringify(baseBody(opened)) === JSON.stringify(baseBody(now)) ? now.version : opened.version;
-}
-
 function Details({ s, slug }: { s: ProjectSettings; slug: string }) {
   const { teams } = useApp();
   const p = s.project;
-  const [opened, setOpened] = useState(s);
-  // After a save, compare with what the server made of it.
-  useEffect(() => {
-    if (s.version === opened.version) setOpened(s);
-  }, [s, opened.version]);
   const [name, setName] = useState(p.name);
   const [description, setDescription] = useState(s.description);
   const [repo, setRepo] = useState(p.repo);
@@ -59,19 +45,10 @@ function Details({ s, slug }: { s: ProjectSettings; slug: string }) {
   const { run, busy, error } = useMutation();
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    const details = {
-      name: name.trim(),
-      description: description.trim(),
-      repo: repo.trim(),
-      default_branch: branch.trim(),
-      visibility,
-      team_id: visibility === "team" ? teamId || null : null,
-    };
-    const ok = await run(() => api.put<{ version: number }>(`/projects/${slug}`, { ...details, expected_version: detailsVersion(opened, s) }));
-    if (ok) {
-      toast("Project saved");
-      setOpened({ ...s, description: details.description, project: { ...p, ...details }, version: ok.version });
-    }
+    const ok = await run(() =>
+      api.put(`/projects/${slug}`, { name, description, repo, default_branch: branch, visibility, team_id: visibility === "team" ? teamId || null : null }),
+    );
+    if (ok) toast("Project saved");
   };
   const repoChanged = repo.trim().toLowerCase() !== p.repo.toLowerCase();
   return (
@@ -344,7 +321,7 @@ function Policy({ s, slug }: { s: ProjectSettings; slug: string }) {
       return;
     }
     setParseError(null);
-    const ok = await run(() => api.put(`/projects/${slug}`, { ...baseBody(s), policy, expected_version: s.version }));
+    const ok = await run(() => api.put(`/projects/${slug}`, { ...baseBody(s), policy }));
     if (ok) toast("Policy saved");
   };
   return (
@@ -392,7 +369,7 @@ function Danger({ s, slug }: { s: ProjectSettings; slug: string }) {
             <span className="strong">{p.archived ? "Unarchive" : "Archive"}</span>
             <span className="cell-sub">{p.archived ? "Accept reports again." : "Stop accepting reports. History and badges stay."}</span>
           </span>
-          <Button size="sm" variant="ghost" busy={busy} onClick={() => run(() => api.put(`/projects/${slug}`, { ...baseBody(s), archived: !p.archived, expected_version: s.version }), true)}>
+          <Button size="sm" variant="ghost" busy={busy} onClick={() => run(() => api.put(`/projects/${slug}`, { ...baseBody(s), archived: !p.archived }))}>
             {p.archived ? "Unarchive" : "Archive"}
           </Button>
         </li>

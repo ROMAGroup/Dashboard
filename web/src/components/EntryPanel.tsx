@@ -132,7 +132,7 @@ function EntryView({ id, editing, setEditing }: { id: number; editing: boolean; 
 
   const e = data.entry;
   const t = team(e.team_id);
-  const save = (patch: Partial<Entry>) => run(() => api.put<Entry>(`/entries/${e.id}`, { ...entryToInput(e), ...patch }), true);
+  const save = (patch: Partial<Entry>) => run(() => api.put<Entry>(`/entries/${e.id}`, { ...entryToInput(e), ...patch }));
   const toggleItem = (key: "key_results" | "action_items", i: number) => {
     const items: ChecklistItem[] = (e.data[key] ?? []).map((x: ChecklistItem, j: number) => (j === i ? { ...x, done: !x.done } : x));
     save({ data: { ...e.data, [key]: items } });

@@ -329,10 +329,8 @@ async fn one_bad_event_holds_up_nothing_and_is_parked() {
 #[tokio::test]
 async fn an_edit_in_the_second_of_the_sync_still_goes_out() {
     let mut s = Studio::new().await;
-    // Without the rule that would hide what this is about.
     s.sql(
-        "DROP TRIGGER entries_updated_at;
-         CREATE TRIGGER stopped_clock AFTER UPDATE OF updated_at ON entries BEGIN
+        "CREATE TRIGGER stopped_clock AFTER UPDATE OF updated_at ON entries BEGIN
                UPDATE entries SET updated_at = old.updated_at WHERE id = new.id; END",
     );
     let mut e = s.event("Old").await;

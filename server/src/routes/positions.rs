@@ -16,7 +16,6 @@ use crate::auth::{self, CurrentUser, PERMISSIONS};
 use crate::db::{now, ts};
 use crate::error::{AppError, AppResult};
 use crate::routes::motions::{TIE_BREAKER, has_voted, seated_on};
-use crate::routes::{ensure_unchanged, version};
 
 /// Most terms shown per position (newest first); older ones stay in the
 /// database and the history.
@@ -44,7 +43,6 @@ pub struct PositionOut {
     /// The body whose seat this is, if any.
     body_id: Option<i64>,
     archived: bool,
-    version: i64,
     /// Terms held now.
     holders: Vec<TermOut>,
     /// Ended or run-out terms, newest first.
@@ -80,7 +78,7 @@ fn load_terms(conn: &Connection, key: &str) -> AppResult<(Vec<TermOut>, Vec<Term
 
 fn load_positions(conn: &Connection) -> AppResult<Vec<PositionOut>> {
     let mut stmt = conn.prepare(
-        "SELECT key, name, description, seats, permissions, term_days, archived, body_id, version
+        "SELECT key, name, description, seats, permissions, term_days, archived, body_id
          FROM positions ORDER BY archived, key != 'studio-lead', name COLLATE NOCASE",
     )?;
     let rows = stmt
@@ -94,13 +92,12 @@ fn load_positions(conn: &Connection) -> AppResult<Vec<PositionOut>> {
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, bool>(6)?,
                 r.get::<_, Option<i64>>(7)?,
-                r.get::<_, i64>(8)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
         .map(
-            |(key, name, description, seats, perms, term_days, archived, body_id, version)| {
+            |(key, name, description, seats, perms, term_days, archived, body_id)| {
                 let (holders, past) = load_terms(conn, &key)?;
                 Ok(PositionOut {
                     permissions: auth::position_permissions(&perms),
@@ -111,7 +108,6 @@ fn load_positions(conn: &Connection) -> AppResult<Vec<PositionOut>> {
                     term_days,
                     body_id,
                     archived,
-                    version,
                     holders,
                     past,
                 })
@@ -141,9 +137,6 @@ pub struct PositionInput {
     term_days: Option<i64>,
     #[serde(default)]
     body_id: Option<i64>,
-    /// The `version` the editor started from.
-    #[serde(default)]
-    expected_version: Option<i64>,
 }
 
 fn one() -> i64 {
@@ -441,7 +434,6 @@ pub async fn update(
                 body_id: old_body,
                 ..
             } = position(conn, &key)?;
-            ensure_unchanged(conn, "positions", "key", &key, input.expected_version)?;
             if archived {
                 return Err(AppError::bad("Restore the position before changing it."));
             }
@@ -485,7 +477,7 @@ pub async fn update(
                 Act::studio("position.updated", &c.name, c.perms.join(", ")),
             )?;
             tx.commit()?;
-            Ok(Json(json!({ "ok": true, "version": version(conn, "positions", "key", &key)? })))
+            Ok(Json(json!({ "ok": true })))
         })
         .await
 }

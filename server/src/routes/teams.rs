@@ -15,7 +15,6 @@ use crate::db::now;
 use crate::error::{AppError, AppResult};
 use crate::model::{TeamKind, TeamRole};
 use crate::routes::entries::clean_tags;
-use crate::routes::{ensure_unchanged, version};
 
 const COLORS: &[&str] = &["ember", "moss", "tide", "iris", "sand", "rose", "slate"];
 
@@ -33,7 +32,6 @@ pub struct TeamOut {
     description: String,
     color: String,
     followed_tags: Vec<String>,
-    version: i64,
     members: Vec<Member>,
 }
 
@@ -54,7 +52,7 @@ pub async fn list(
         .db
         .read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, kind, description, color, followed_tags, version FROM teams ORDER BY name COLLATE NOCASE",
+                "SELECT id, name, kind, description, color, followed_tags FROM teams ORDER BY name COLLATE NOCASE",
             )?;
             let mut teams = stmt
                 .query_map([], |r| {
@@ -66,7 +64,6 @@ pub async fn list(
                         description: r.get(3)?,
                         color: r.get(4)?,
                         followed_tags: serde_json::from_str(&tags).unwrap_or_default(),
-                        version: r.get(6)?,
                         members: vec![],
                     })
                 })?
@@ -98,9 +95,6 @@ pub struct TeamInput {
     color: String,
     #[serde(default)]
     followed_tags: Vec<String>,
-    /// The `version` the editor started from.
-    #[serde(default)]
-    expected_version: Option<i64>,
 }
 
 struct CleanTeam {
@@ -173,12 +167,10 @@ pub async fn update(
     if !(user.can("teams.manage") || user.leads(id)) {
         return Err(AppError::Forbidden);
     }
-    let expected = input.expected_version;
     let t = clean(input)?;
     state
         .db
         .write(move |conn| {
-            ensure_unchanged(conn, "teams", "id", id, expected)?;
             let n = conn.execute(
                 "UPDATE teams SET name = ?1, kind = ?2, description = ?3, color = ?4, followed_tags = ?5 WHERE id = ?6",
                 params![t.name, t.kind, t.description, t.color, t.tags_json, id],
@@ -195,7 +187,7 @@ pub async fn update(
                 team_id: Some(id),
                 detail: String::new(),
             })?;
-            Ok(Json(json!({ "ok": true, "version": version(conn, "teams", "id", id)? })))
+            Ok(Json(json!({ "ok": true })))
         })
         .await
 }

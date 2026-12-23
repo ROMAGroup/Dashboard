@@ -90,13 +90,6 @@ ADMIN_EMAIL=you@example.com ADMIN_NAME="Your Name" \
 ```
 Then invite everyone from Settings > People.
 
-## Watching it
-- `/api/health` answers as long as the program runs. Restart it when this stops.
-- `/api/ready` really reads and writes the database, at most every five
-  seconds, and answers 503 when that fails or takes over three seconds. Send
-  an alert on it; a restart rarely helps (a full disk, say).
-- Settings > Server counts refusals, errors and database waits since the start.
-
 ## Backups
 `dashboard-server backup <folder>` as the service user, on a schedule, and
 keep copies off the machine. It is safe while the service runs; copying the

@@ -91,11 +91,6 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
         "Download a JSON export of everything.",
     ),
     (
-        "server.status",
-        "See how the server is doing",
-        "See how busy the server is, and what it refused or failed at.",
-    ),
-    (
         "governance.manage",
         "Manage positions",
         "Create, edit and archive positions, and choose what each one allows.",
@@ -211,8 +206,6 @@ pub struct CurrentUser {
     pub role_permissions: Vec<String>,
     pub teams: Vec<Membership>,
     pub positions: Vec<HeldPosition>,
-    /// Goes up with every change to their name, title or role.
-    pub version: i64,
 }
 
 impl CurrentUser {
@@ -274,7 +267,7 @@ impl CurrentUser {
 pub fn load_user(conn: &Connection, user_id: i64) -> AppResult<Option<CurrentUser>> {
     let row = conn
         .query_row(
-            "SELECT u.id, u.email, u.name, u.title, u.role, r.name, r.permissions, u.version
+            "SELECT u.id, u.email, u.name, u.title, u.role, r.name, r.permissions
              FROM users u JOIN roles r ON r.key = u.role
              WHERE u.id = ?1 AND u.disabled = 0",
             [user_id],
@@ -287,12 +280,11 @@ pub fn load_user(conn: &Connection, user_id: i64) -> AppResult<Option<CurrentUse
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
-                    r.get::<_, i64>(7)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, email, name, title, role, role_name, stored, version)) = row else {
+    let Some((id, email, name, title, role, role_name, stored)) = row else {
         return Ok(None);
     };
     let mut stmt = conn.prepare("SELECT team_id, role FROM team_members WHERE user_id = ?1")?;
@@ -329,7 +321,6 @@ pub fn load_user(conn: &Connection, user_id: i64) -> AppResult<Option<CurrentUse
         role_name,
         teams,
         positions: held.into_iter().map(|(_, p, _)| p).collect(),
-        version,
     }))
 }
 
@@ -903,7 +894,6 @@ mod tests {
             role_permissions: vec![],
             teams: vec![],
             positions: vec![],
-            version: 1,
         };
         assert_eq!(
             u.visibility_sql("e"),

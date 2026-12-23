@@ -67,20 +67,6 @@ export function describeAction(a: Activity): string {
       return a.detail ? `amended to ${a.detail}:` : "amended";
     case "regulation.repealed":
       return "repealed";
-    case "entry.reading_removed":
-      return `removed the reading ${a.detail} from`;
-    case "entry.comment_removed":
-      return "removed a comment on";
-    case "access.signed_in":
-      return "signed in";
-    case "access.signed_out_everywhere":
-      return "signed out everywhere";
-    case "access.exported":
-      return "downloaded everything";
-    case "access.feed_made":
-      return "made a calendar feed link";
-    case "access.feed_ended":
-      return "turned their calendar feed link off";
     case "google.sync":
       return `synced Google Calendar: ${a.detail}`;
     default:
@@ -114,7 +100,7 @@ export function ActivityList({ items, compact = false }: { items: Activity[]; co
                     {a.entry_title}
                   </button>
                 </>
-              ) : a.entry_title && !a.action.startsWith("google") && !a.action.startsWith("entry.") && a.entry_title !== a.actor_name ? (
+              ) : a.entry_title && !a.action.startsWith("google") && !a.action.startsWith("entry.") ? (
                 <> · {a.entry_title}</>
               ) : null}
             </p>
@@ -129,17 +115,10 @@ export function ActivityList({ items, compact = false }: { items: Activity[]; co
   );
 }
 
-/** Sign-ins are nobody's team's, so with a team picked they are all shown still. */
-export function historyPath(actor: string, access: boolean, withLens: (path: string) => string) {
-  const path = `/activity?limit=100${actor && `&actor=${actor}`}`;
-  return access ? `${path}&access=true` : withLens(path);
-}
-
 export function History() {
-  const { withLens, users, can } = useApp();
+  const { withLens, users } = useApp();
   const [actor, setActor] = useState<string>("");
-  const [access, setAccess] = useState(false);
-  const base = historyPath(actor, access, withLens);
+  const base = withLens(`/activity?limit=100${actor ? `&actor=${actor}` : ""}`);
   const { data, loading } = useQuery<Activity[]>(base);
   const [more, setMore] = useState<Activity[]>([]);
   const [done, setDone] = useState(false);
@@ -175,22 +154,14 @@ export function History() {
         title="History"
         lead="Every change anyone made, newest first. Nothing here can be edited."
         actions={
-          <>
-            {can("people.manage") && (
-              <select aria-label="What to show" value={access ? "access" : ""} onChange={(e) => setAccess(e.target.value === "access")}>
-                <option value="">Changes</option>
-                <option value="access">Sign-ins and exports</option>
-              </select>
-            )}
-            <select aria-label="Filter by person" value={actor} onChange={(e) => setActor(e.target.value)}>
-              <option value="">Everyone</option>
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </select>
-          </>
+          <select aria-label="Filter by person" value={actor} onChange={(e) => setActor(e.target.value)}>
+            <option value="">Everyone</option>
+            {users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name}
+              </option>
+            ))}
+          </select>
         }
       />
       {loading && !data ? (

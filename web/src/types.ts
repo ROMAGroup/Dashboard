@@ -13,7 +13,6 @@ export type Permission =
   | "integrations.manage"
   | "projects.manage"
   | "data.export"
-  | "server.status"
   | "governance.manage"
   | "governance.appoint"
   | "governance.propose";
@@ -26,8 +25,6 @@ export interface RoleDef {
   builtin: boolean;
   locked: boolean;
   user_count: number;
-  /** Goes up with every edit. Send it back as `expected_version`. */
-  version: number;
 }
 
 export interface PermissionDef {
@@ -68,8 +65,6 @@ export interface PositionDef {
   body_id: number | null;
   holders: Term[];
   past: Term[];
-  /** Goes up with every edit. Send it back as `expected_version`. */
-  version: number;
 }
 
 /** A board, council or committee: the people holding its seats vote on motions. */
@@ -89,8 +84,6 @@ export interface Body {
   parent_by_motion: boolean;
   /** Share of yes votes its regulation motions need (its own process). */
   reg_threshold_pct: number;
-  /** Goes up with every edit. Send it back as `expected_version`. */
-  version: number;
 }
 
 export type MotionKind = "general" | "appoint" | "remove" | "adopt" | "amend" | "repeal" | "move";
@@ -178,8 +171,6 @@ export interface Me {
   role_permissions: Permission[];
   teams: Membership[];
   positions: HeldPosition[];
-  /** Goes up with every edit. Send it back as `expected_version`. */
-  version: number;
 }
 
 export interface User {
@@ -192,8 +183,6 @@ export interface User {
   last_login_at: string | null;
   created_at: string;
   positions: HeldPosition[];
-  /** Goes up with every edit. Send it back as `expected_version`. */
-  version: number;
 }
 
 export interface Team {
@@ -204,8 +193,6 @@ export interface Team {
   color: string;
   followed_tags: string[];
   members: { user_id: number; role: "lead" | "member" }[];
-  /** Goes up with every edit. Send it back as `expected_version`. */
-  version: number;
 }
 
 export interface ChecklistItem {
@@ -252,8 +239,6 @@ export interface Entry {
   readings: Reading[];
   comment_count: number;
   can_edit: boolean;
-  /** Goes up with every edit. Send it back as `expected_version`. */
-  version: number;
 }
 
 export interface Comment {
@@ -302,8 +287,6 @@ export interface InfoType {
   description: string;
   fields: FieldDef[];
   entry_count: number;
-  /** Goes up with every edit. Send it back as `expected_version`. */
-  version: number;
 }
 
 export interface Meta {
@@ -335,28 +318,6 @@ export interface StuckItem {
   error: string;
   /** Tried often enough: it waits until someone fixes it or tries again. */
   parked: boolean;
-}
-
-/** One side of the database: what it did and how long people waited for it. */
-export interface DbLane {
-  done: number;
-  refused: number;
-  waiting: number;
-  average_wait_ms: number;
-  longest_wait_ms: number;
-  longest_run_ms: number;
-}
-
-export interface ServerCounts {
-  version: string;
-  started_at: string;
-  requests: number;
-  refused_over_limit: number;
-  refused_busy: number;
-  errors: number;
-  worker_errors: number;
-  passwords_waiting: number;
-  database: { write: DbLane; read: DbLane | null };
 }
 
 // ---------- software health ----------
@@ -562,8 +523,6 @@ export interface ProjectSettings {
   tokens: ProjectToken[];
   oidc_audience: string;
   ingest_url: string;
-  /** Goes up with every edit. Send it back as `expected_version`. */
-  version: number;
 }
 
 // Agent scoreboard (server/src/agents.rs, sent by AgentEvals)

@@ -308,10 +308,8 @@ async fn a_full_server_still_says_it_is_alive() {
     }
     s.until_held(6).await;
     assert!(s.get("192.0.2.9", PAGE).await.starts_with("HTTP/1.1 503"));
-    for path in ["/api/health", "/api/ready"] {
-        let watcher = s.get("192.0.2.9", path).await;
-        assert!(watcher.starts_with("HTTP/1.1 200"), "{path} {watcher}");
-    }
+    let health = s.get("192.0.2.9", "/api/health").await;
+    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
     held.clear();
     let again = async { while !s.get("192.0.2.9", PAGE).await.starts_with("HTTP/1.1 200") {} };
     tokio::time::timeout(SOON, again).await.expect("no place");
@@ -384,10 +382,6 @@ impl Drop for Program {
     }
 }
 
-/// The first account.
-#[cfg(unix)]
-const SETUP: &str = r#"{"code":"test-setup-token-123456","name":"Avery","email":"avery@studio.example","password":"a long enough password"}"#;
-
 #[cfg(unix)]
 impl Program {
     /// `files` is how many it may have open.
@@ -426,11 +420,12 @@ impl Program {
         tokio::time::timeout(SOON, connect).await.expect("no start")
     }
 
-    /// Begins to send this, and gives what is still to send.
-    async fn half(&self, path: &str, body: &'static str) -> (TcpStream, &'static str) {
+    /// Begins to set the first account up, and gives what is still to send.
+    async fn half_setup(&self) -> (TcpStream, &'static str) {
+        let body = r#"{"code":"test-setup-token-123456","name":"Avery","email":"avery@studio.example","password":"a long enough password"}"#;
         let (first, last) = body.split_at(20);
         let head = format!(
-            "POST {path} HTTP/1.1\r\nhost: x\r\nx-roma-request: 1\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{first}",
+            "POST /api/setup HTTP/1.1\r\nhost: x\r\nx-roma-request: 1\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{first}",
             body.len()
         );
         let mut c = self.connect().await;
@@ -463,36 +458,13 @@ impl Program {
     }
 }
 
-/// The history knows of a wrong password given while the server stops.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_wrong_password_during_the_stop_is_on_record() {
-    let mut program = Program::start("late", &[], 500).await;
-    let (mut c, last) = program.half("/api/setup", SETUP).await;
-    c.write_all(last.as_bytes()).await.unwrap();
-    let mut answer = [0; 12];
-    c.read_exact(&mut answer).await.unwrap();
-    assert_eq!(&answer, b"HTTP/1.1 200");
-    let wrong = r#"{"email":"avery@studio.example","password":"not my password"}"#;
-    let (mut c, last) = program.half("/api/auth/login", wrong).await;
-    program.signal("-TERM");
-    tokio::time::sleep(SHORT).await;
-    c.write_all(last.as_bytes()).await.unwrap();
-    assert!(rest(c).await.starts_with(b"HTTP/1.1 400"));
-    assert!(program.exit().await.success());
-    let sql = "SELECT count(*) FROM activity WHERE action = 'access.failed' AND about_id = 1";
-    let db = rusqlite::Connection::open(program.dir.join("t.sqlite3")).unwrap();
-    let rows: i64 = db.query_row(sql, [], |r| r.get(0)).unwrap();
-    assert_eq!(rows, 1);
-}
-
 /// What systemd and containers send. A write that is on its way in is
 /// answered and kept, and the database is one whole file afterwards.
 #[cfg(unix)]
 #[tokio::test]
 async fn sigterm_keeps_the_write_that_is_running() {
     let mut program = Program::start("sigterm", &[], 500).await;
-    let (mut c, last) = program.half("/api/setup", SETUP).await;
+    let (mut c, last) = program.half_setup().await;
     program.signal("-TERM");
     tokio::time::sleep(SHORT).await;
     c.write_all(last.as_bytes()).await.unwrap();
@@ -512,7 +484,7 @@ async fn sigterm_keeps_the_write_that_is_running() {
 #[tokio::test]
 async fn a_second_signal_ends_it_at_once() {
     let mut program = Program::start("twice", &[], 500).await;
-    let _held = program.half("/api/setup", SETUP).await;
+    let _held = program.half_setup().await;
     program.signal("-INT");
     tokio::time::sleep(SHORT).await;
     assert!(program.child.try_wait().unwrap().is_none(), "didn't wait");

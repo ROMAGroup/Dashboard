@@ -16,7 +16,6 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::AppState;
-use crate::activity::{self, Act};
 use crate::auth::CurrentUser;
 use crate::db::{ExtraReader, now};
 use crate::error::{AppError, AppResult};
@@ -128,16 +127,7 @@ impl hyper::body::Body for Pieces {
 pub async fn export(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     user.require("data.export")?;
     let (tx, rx) = mpsc::channel(4);
-    let reader = state.db.extra_reader().await?;
-    // Before anything leaves, and whether or not all of it arrives.
-    state
-        .db
-        .write(move |conn| {
-            let row = Act::admin("access.exported", "Full export", String::new());
-            activity::log(conn, Some(user.id), row)
-        })
-        .await?;
-    match reader {
+    match state.db.extra_reader().await? {
         Some(reader) => {
             tokio::task::spawn_blocking(move || send_export(&reader, &tx, LONGEST));
         }

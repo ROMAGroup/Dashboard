@@ -197,7 +197,7 @@ pub struct Crowd {
 impl Default for Crowd {
     fn default() -> Self {
         // Fewer than there may be connections: the rest are for being told
-        // "busy", and for whoever watches the server.
+        // "busy", and for `/api/health`.
         Crowd::new(448, EACH, Duration::from_secs(15))
     }
 }
@@ -234,7 +234,7 @@ pub async fn share(State(state): State<AppState>, req: Request, next: Next) -> R
         );
     }
     // What watches the server must hear from it, however full it is.
-    if matches!(req.uri().path(), "/api/health" | "/api/ready") {
+    if req.uri().path() == "/api/health" {
         return next.run(req).await;
     }
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>();

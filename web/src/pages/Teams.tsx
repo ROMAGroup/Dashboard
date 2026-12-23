@@ -71,11 +71,10 @@ function TeamForm({ team, onDone }: { team?: Team; onDone: (id?: number) => void
   const [description, setDescription] = useState(team?.description ?? "");
   const [color, setColor] = useState(team?.color ?? "ember");
   const [tags, setTags] = useState<string[]>(team?.followed_tags ?? []);
-  const [version] = useState(team?.version);
   const { run, busy, error } = useMutation();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const body = { name, kind, description, color, followed_tags: tags, expected_version: version };
+    const body = { name, kind, description, color, followed_tags: tags };
     const r = await run(() => (team ? api.put(`/teams/${team.id}`, body) : api.post<{ id: number }>("/teams", body)));
     if (r) {
       toast(team ? "Team saved" : "Team created");

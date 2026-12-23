@@ -18,7 +18,7 @@ use crate::crypto;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
 use crate::passwords::Who;
-use crate::routes::{ensure_unchanged, users, version};
+use crate::routes::users;
 
 pub fn normalize_email(email: &str) -> AppResult<String> {
     let e = email.trim().to_lowercase();
@@ -151,28 +151,20 @@ pub async fn login(
     };
     let wrong =
         || AppError::BadRequest("That email and password don't match an active account.".into());
-    if !right {
-        state.wrong_passwords.add(account.map(|(id, _)| id));
-        return Err(wrong());
-    }
-    let (id, hash) = account.ok_or_else(wrong)?;
+    let (id, hash) = account.filter(|_| right).ok_or_else(wrong)?;
     let session = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
             // The account may have changed while the password was checked.
-            let name: Option<String> = tx
-                .query_row(
-                    "SELECT name FROM users WHERE id = ?1 AND password_hash = ?2 AND disabled = 0",
-                    params![id, hash],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(name) = name else {
+            let same: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND password_hash = ?2 AND disabled = 0)",
+                params![id, hash],
+                |r| r.get(0),
+            )?;
+            if !same {
                 return Ok(None);
-            };
-            let row = Act::admin("access.signed_in", &name, String::new());
-            activity::log(&tx, Some(id), row)?;
+            }
             let session = auth::sign_in(&tx, id, &from)?;
             tx.commit()?;
             Ok(Some(session))
@@ -206,9 +198,6 @@ pub struct UpdateMe {
     name: String,
     #[serde(default)]
     title: String,
-    /// The `version` the editor started from.
-    #[serde(default)]
-    expected_version: Option<i64>,
 }
 
 pub async fn update_me(
@@ -221,16 +210,14 @@ pub async fn update_me(
     state
         .db
         .call(move |conn| {
-            ensure_unchanged(conn, "users", "id", user.id, input.expected_version)?;
             conn.execute(
                 "UPDATE users SET name = ?1, title = ?2 WHERE id = ?3",
                 params![name, title, user.id],
             )?;
-            Ok(Json(
-                json!({ "ok": true, "version": version(conn, "users", "id", user.id)? }),
-            ))
+            Ok(())
         })
-        .await
+        .await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -269,10 +256,7 @@ pub async fn change_password(
         .await;
     match checked {
         Ok(true) => attempt.right(),
-        Ok(false) => {
-            state.wrong_passwords.add(Some(user.id));
-            return Err(wrong());
-        }
+        Ok(false) => return Err(wrong()),
         Err(e) => {
             attempt.not_checked();
             return Err(e);
@@ -320,10 +304,10 @@ pub async fn sign_out_everywhere(
 ) -> AppResult<Response> {
     state
         .db
-        .write(move |conn| {
-            auth::sign_out_everywhere(conn, user.id)?;
-            let row = Act::admin("access.signed_out_everywhere", &user.name, String::new());
-            activity::log(conn, Some(user.id), row)
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            auth::sign_out_everywhere(&tx, user.id)?;
+            Ok(tx.commit()?)
         })
         .await?;
     Ok(auth::signed_out(&state, true))

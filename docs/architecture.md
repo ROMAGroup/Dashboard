@@ -186,9 +186,8 @@ can look like that too.
 Behind a proxy all connections are the proxy's, so `serve::share` limits
 requests: 448 at once, 100 from one network, and 503 with `Retry-After` past
 that. A request holds its place until its answer is read. Its body has 15
-seconds to arrive, and the whole request 30 to be answered. `/api/health` and
-`/api/ready` are answered whatever else is going on. For both limits an IPv6
-/48 is one network.
+seconds to arrive, and the whole request 30 to be answered. `/api/health` is
+answered whatever else is going on. For both limits an IPv6 /48 is one network.
 
 Ctrl-C and SIGTERM (on Windows also closing the window and shutting down) stop
 new connections, give running requests 20 seconds, tell the background work to
@@ -246,32 +245,14 @@ refusal that may mean one event or the whole calendar stops it too, and only
 that event waits, so the next sync begins with another. An event's id is ours and written down
 before it is sent. Asking for a sync while one waits to start joins it.
 
-## Watching the server
-`watch.rs`: `/api/health` is liveness and touches nothing; `/api/ready` reads
-three tables and writes one row through the same queues as everyone, keeps
-its answer five seconds and says nothing but yes or no. Counters live in
-memory and go to people with `server.status`. Background work reports errors
-with `Watch::worker_failed`, never `let _ =`.
-
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row (`db.write`,
 or a transaction inside `db.call`; `tests/atomic.rs` tries every route). Edits send
-`expected_version`, the `version` the form was opened with; a stale edit gets
-409 so two people can't silently overwrite each other. Entries, teams, roles,
-people, info types, positions, bodies and projects have one, and triggers
-raise it, so a change by any other way in counts too. A new column people can
-edit goes in its table's trigger. A request without it is saved as it is, for
-scripts; `expected_updated_at` still works for tabs opened before, and a
-trigger keeps an entry's `updated_at` from ever repeating or going back.
-Archive hides; purge (admin) deletes and redacts the
-title in history. Sign-ins, wrong passwords (one row per account every five
-minutes, `access_log.rs`), full exports, feed links and signing out everywhere
-are `access.*` rows, marked `admin`; `/api/activity` leaves them out unless
-asked (`access=true`). They hold no address, token or anything typed. A wrong
-password has no actor: `about_id` says whose account it was for, and filtering
-by that person finds it. History rows marked `admin` (accounts, invites,
-settings, projects) show only to people with "manage people and roles"; seeing
-every team's entries does not include them.
+`expected_updated_at`; a stale edit gets 409 so two people can't silently
+overwrite each other. Archive hides; purge (admin) deletes and redacts the
+title in history. History rows marked `admin` (accounts, invites, settings,
+projects) show only to people with "manage people and roles"; seeing every
+team's entries does not include them.
 
 ## Frontend
 - `api.ts`: fetch wrapper (adds the CSRF header), a small shared query cache,

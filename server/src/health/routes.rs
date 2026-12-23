@@ -29,10 +29,8 @@ use sha2::{Digest, Sha256};
 
 use super::badge::{self, BadgeSpec, Layout, Style, Theme, Tone};
 use super::engine::{self, Evaluation, Status};
-use super::oidc::Refusal;
 use super::policy::Policy;
 use super::store::{self, Auth, Project};
-use super::uploads::{IngestToken, Limits, Upload};
 use crate::AppState;
 use crate::activity::{self, Act};
 use crate::auth::{self, CurrentUser};
@@ -40,7 +38,6 @@ use crate::crypto;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
 use crate::model::Visibility;
-use crate::routes::{ensure_unchanged, version};
 
 // ---------- rate limiting ----------
 
@@ -98,7 +95,7 @@ impl RateLimiter {
     }
 }
 
-pub(super) const TEN_MIN: StdDuration = StdDuration::from_secs(600);
+const TEN_MIN: StdDuration = StdDuration::from_secs(600);
 const HOUR: StdDuration = StdDuration::from_secs(3600);
 /// Reports are small summaries; anything bigger is a mistake or an attack.
 pub const MAX_REPORT_BYTES: usize = 512 * 1024;
@@ -799,59 +796,39 @@ pub async fn checks(
 
 // ---------- ingest ----------
 
-/// Who sent a report, before what it says is looked at.
-enum Sender {
-    Token(IngestToken),
-    Github(Box<super::oidc::GithubClaims>),
-}
-
-impl From<Refusal> for AppError {
-    fn from(r: Refusal) -> Self {
-        match r {
-            Refusal::Token(m) => AppError::Auth(m),
-            Refusal::NoKeys => AppError::Unavailable(
-                "GitHub's signing keys can't be fetched right now, so the token can't be checked. Try again in a minute.".into(),
-            ),
-        }
-    }
-}
-
 pub async fn ingest(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Response> {
-    let limits = Limits {
-        route: "",
-        uploads: 600,
-        refusals: 30,
+    let ip = auth::client_network(&headers, peer, state.config.trust_proxy);
+    let fail_key = format!("authfail:{ip}");
+    if !state
+        .ingest_limiter
+        .allow(&format!("ip:{ip}"), 600, TEN_MIN)
+        || state.ingest_limiter.count(&fail_key, TEN_MIN) >= 30
+    {
+        return Err(AppError::TooManyRequests);
+    }
+    let denied = |e: AppError| {
+        if matches!(e, AppError::Auth(_) | AppError::Denied(_)) {
+            state.ingest_limiter.allow(&fail_key, usize::MAX, TEN_MIN);
+        }
+        e
     };
-    let upload = Upload::new(&state, limits, &headers, peer);
     if body.len() > MAX_REPORT_BYTES {
-        return Err(upload.refuse(AppError::bad(format!(
+        return Err(AppError::bad(format!(
             "The report is {} KB; the limit is {} KB. Send summaries, not logs.",
             body.len() / 1024,
             MAX_REPORT_BYTES / 1024
-        ))));
+        )));
     }
-    let token = upload.bearer(
-        &headers,
-        "Send the report with Authorization: Bearer <GitHub Actions OIDC token or project ingest token>.",
-    )?;
-    // The token first: reading and cleaning a report takes time, which a
-    // stranger can't have.
-    let sender = if token.starts_with("rdt_") {
-        let token = upload.ingest_token(&token).await?;
-        upload.is_from(&format!("token {}", token.id))?;
-        Sender::Token(token)
-    } else {
-        let claims = state.oidc.verify(&state.http, &token).await;
-        let claims = claims.map_err(|r| upload.refuse(r.into()))?;
-        upload.is_from(&format!("repository {}", claims.repository_id))?;
-        Sender::Github(Box::new(claims))
-    };
-    let denied = |e: AppError| upload.refuse(e);
+    let token = bearer(&headers).ok_or_else(|| {
+        denied(AppError::Auth(
+            "Send the report with Authorization: Bearer <GitHub Actions OIDC token or project ingest token>.".into(),
+        ))
+    })?;
     let mut report: Report = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad(format!("The report isn't valid: {e}")))?;
     report.sanitize();
@@ -868,101 +845,128 @@ pub async fn ingest(
         ));
     }
 
-    // Whether it may speak for this project.
-    let slug = report.project.clone();
-    let named = state
-        .db
-        .read(move |c| store::project_by_slug(c, &slug))
-        .await?;
-    let (auth, project) = match sender {
-        Sender::Token(token) => {
-            let p = named.filter(|p| p.id == token.project_id).ok_or_else(|| {
-                denied(AppError::Denied(format!(
+    // Who is sending: a project token, or a GitHub OIDC token.
+    let (auth, project) = if token.starts_with("rdt_") {
+        let hash = crypto::hash_token(&token);
+        let slug = report.project.clone();
+        let found = state
+            .db
+            .read(move |c| {
+                let row: Option<(i64, i64)> = c
+                    .query_row(
+                        "SELECT t.id, t.project_id FROM project_tokens t
+                         WHERE t.token_hash = ?1 AND t.scope = 'ingest' AND t.revoked_at IS NULL",
+                        [&hash],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((token_id, pid)) = row else {
+                    return Ok(None);
+                };
+                let p = store::project_by_slug(c, &slug)?.filter(|p| p.id == pid);
+                Ok(Some((token_id, p)))
+            })
+            .await?;
+        match found {
+            None => {
+                return Err(denied(AppError::Auth(
+                    "That ingest token isn't valid or was revoked.".into(),
+                )));
+            }
+            Some((_, None)) => {
+                return Err(denied(AppError::Denied(format!(
                     "This token can't report for project {:?}.",
                     report.project
-                )))
-            })?;
-            (Auth::Token { token_id: token.id }, p)
-        }
-        Sender::Github(claims) => {
-            let cant = || {
-                AppError::Denied(format!(
-                    "{} can't report for project {:?}. The project must name this repository.",
-                    claims.repository, report.project
-                ))
-            };
-            let p = named
-                .filter(|p| !p.repo.is_empty() && p.repo.eq_ignore_ascii_case(&claims.repository))
-                .ok_or_else(|| denied(cant()))?;
-            if p.repo_id
-                .as_ref()
-                .is_some_and(|id| *id != claims.repository_id)
-            {
-                return Err(denied(AppError::Denied(
-                "The repository's GitHub id doesn't match the one this project was first verified with. If the repository was re-created, an admin can re-link it in the project settings.".into(),
-            )));
-            }
-            let owners = &state.config.health.github_owners;
-            if !owners.is_empty()
-                && !owners
-                    .iter()
-                    .any(|o| o.eq_ignore_ascii_case(&claims.repository_owner))
-            {
-                return Err(denied(AppError::Denied(format!(
-                    "Reports from {} aren't accepted here.",
-                    claims.repository_owner
                 ))));
             }
-            // The report must describe the run GitHub vouched for.
-            let mismatch = |what: &str| {
-                denied(AppError::Denied(format!(
-                    "The report's {what} doesn't match the GitHub token."
-                )))
-            };
-            if report.run.provider != "github-actions" {
-                return Err(mismatch("run.provider"));
-            }
-            if report.commit.sha != claims.sha.to_ascii_lowercase() {
-                return Err(mismatch("commit.sha"));
-            }
-            if report.run.id != claims.run_id
-                || report.run.attempt.to_string() != claims.run_attempt
-            {
-                return Err(mismatch("run id or attempt"));
-            }
-            if claims.branch().as_deref() != Some(report.commit.branch.as_str()) {
-                return Err(mismatch("branch"));
-            }
-            // Facts from the token win over what the report says.
-            if !claims.event_name.is_empty() {
-                report.run.event = claims.event_name.clone();
-            }
-            if !claims.runner_environment.is_empty() {
-                report.run.runner = claims.runner_environment.clone();
-            }
-            if p.repo_id.is_none() {
-                let (pid, rid) = (p.id, claims.repository_id.clone());
-                state
-                    .db
-                    .call(move |c| {
-                        c.execute(
-                            "UPDATE projects SET repo_id = ?1 WHERE id = ?2 AND repo_id IS NULL",
-                            params![rid, pid],
-                        )?;
-                        Ok(())
-                    })
-                    .await?;
-            }
-            let expires = DateTime::from_timestamp(claims.exp, 0).unwrap_or(t);
-            (
-                Auth::Oidc {
-                    actor: claims.actor.clone(),
-                    jti: claims.jti.clone(),
-                    expires_at: expires,
-                },
-                p,
-            )
+            Some((token_id, Some(p))) => (Auth::Token { token_id }, p),
         }
+    } else {
+        let claims = state
+            .oidc
+            .verify(&state.http, &token)
+            .await
+            .map_err(|m| denied(AppError::Auth(m)))?;
+        let slug = report.project.clone();
+        let p = state
+            .db
+            .read(move |c| store::project_by_slug(c, &slug))
+            .await?;
+        let cant = || {
+            AppError::Denied(format!(
+                "{} can't report for project {:?}. The project must name this repository.",
+                claims.repository, report.project
+            ))
+        };
+        let p = p
+            .filter(|p| !p.repo.is_empty() && p.repo.eq_ignore_ascii_case(&claims.repository))
+            .ok_or_else(|| denied(cant()))?;
+        if p.repo_id
+            .as_ref()
+            .is_some_and(|id| *id != claims.repository_id)
+        {
+            return Err(denied(AppError::Denied(
+                "The repository's GitHub id doesn't match the one this project was first verified with. If the repository was re-created, an admin can re-link it in the project settings.".into(),
+            )));
+        }
+        let owners = &state.config.health.github_owners;
+        if !owners.is_empty()
+            && !owners
+                .iter()
+                .any(|o| o.eq_ignore_ascii_case(&claims.repository_owner))
+        {
+            return Err(denied(AppError::Denied(format!(
+                "Reports from {} aren't accepted here.",
+                claims.repository_owner
+            ))));
+        }
+        // The report must describe the run GitHub vouched for.
+        let mismatch = |what: &str| {
+            denied(AppError::Denied(format!(
+                "The report's {what} doesn't match the GitHub token."
+            )))
+        };
+        if report.run.provider != "github-actions" {
+            return Err(mismatch("run.provider"));
+        }
+        if report.commit.sha != claims.sha.to_ascii_lowercase() {
+            return Err(mismatch("commit.sha"));
+        }
+        if report.run.id != claims.run_id || report.run.attempt.to_string() != claims.run_attempt {
+            return Err(mismatch("run id or attempt"));
+        }
+        if claims.branch().as_deref() != Some(report.commit.branch.as_str()) {
+            return Err(mismatch("branch"));
+        }
+        // Facts from the token win over what the report says.
+        if !claims.event_name.is_empty() {
+            report.run.event = claims.event_name.clone();
+        }
+        if !claims.runner_environment.is_empty() {
+            report.run.runner = claims.runner_environment.clone();
+        }
+        if p.repo_id.is_none() {
+            let (pid, rid) = (p.id, claims.repository_id.clone());
+            state
+                .db
+                .call(move |c| {
+                    c.execute(
+                        "UPDATE projects SET repo_id = ?1 WHERE id = ?2 AND repo_id IS NULL",
+                        params![rid, pid],
+                    )?;
+                    Ok(())
+                })
+                .await?;
+        }
+        let expires = DateTime::from_timestamp(claims.exp, 0).unwrap_or(t);
+        (
+            Auth::Oidc {
+                actor: claims.actor.clone(),
+                jti: claims.jti.clone(),
+                expires_at: expires,
+            },
+            p,
+        )
     };
     if project.archived {
         return Err(AppError::Denied(
@@ -976,11 +980,10 @@ pub async fn ingest(
         return Err(AppError::TooManyRequests);
     }
     let url_base = ui_url(&state, &project);
-    let daily_max = state.config.health.daily_bytes;
     let (stored, e) = state
         .db
         .call(move |c| {
-            let stored = store::store_within(c, &project, &report, &auth, t, daily_max)?;
+            let stored = store::store_report(c, &project, &report, &auth, t)?;
             let e = store::evaluate(c, &project, t)?;
             Ok((stored, e))
         })
@@ -1289,9 +1292,6 @@ pub struct ProjectInput {
     policy: Option<Value>,
     #[serde(default)]
     archived: Option<bool>,
-    /// The `version` the editor started from.
-    #[serde(default)]
-    expected_version: Option<i64>,
 }
 
 struct CleanProject {
@@ -1429,7 +1429,6 @@ pub async fn update(
         .call(move |conn| {
             let p = store::project_by_slug(conn, &slug)?.ok_or(AppError::NotFound)?;
             let c = clean_project(conn, &input)?;
-            ensure_unchanged(conn, "projects", "id", p.id, input.expected_version)?;
             let repo_changed = !c.repo.eq_ignore_ascii_case(&p.repo);
             let tx = conn.transaction()?;
             tx.execute(
@@ -1454,7 +1453,7 @@ pub async fn update(
             }
             activity::log(&tx, Some(user.id), Act::admin("project.updated", &c.name, changes.join(", ")))?;
             tx.commit()?;
-            Ok(Json(json!({ "ok": true, "version": version(conn, "projects", "id", p.id)? })))
+            Ok(Json(json!({ "ok": true })))
         })
         .await
 }
@@ -1520,7 +1519,6 @@ pub async fn settings(
             Ok(Json(json!({
                 "project": project_json(&st, &p),
                 "description": p.description,
-                "version": version(conn, "projects", "id", p.id)?,
                 "repo_verified": p.repo_id.is_some(),
                 "policy": raw,
                 "effective_policy": p.policy,
@@ -1547,10 +1545,6 @@ pub async fn create_token(
     Json(input): Json<TokenInput>,
 ) -> AppResult<Json<Value>> {
     user.require("projects.manage")?;
-    let token = format!("rdt_{}", crypto::random_token());
-    // Before it is saved, so that it is known from the moment it works.
-    let hash = crypto::hash_token(&token);
-    state.strangers.has_tokens([hash.clone()]);
     state
         .db
         .call(move |conn| {
@@ -1562,10 +1556,11 @@ pub async fn create_token(
             if !matches!(input.scope.as_str(), "ingest" | "read") {
                 return Err(AppError::bad("Scope must be ingest or read."));
             }
+            let token = format!("rdt_{}", crypto::random_token());
             let tx = conn.transaction()?;
             tx.execute(
                 "INSERT INTO project_tokens (project_id, name, scope, token_hash, created_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![p.id, name, input.scope, hash, user.id, now()],
+                params![p.id, name, input.scope, crypto::hash_token(&token), user.id, now()],
             )?;
             activity::log(&tx, Some(user.id), Act::admin("project.token_created", &p.name, format!("{} token \"{name}\"", input.scope)))?;
             tx.commit()?;

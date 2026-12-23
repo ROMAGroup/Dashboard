@@ -53,7 +53,8 @@ jobs:
             echo "Not a pull request: run everything."
             exit 0
           fi
-          changed="$(git diff --name-only "$BASE"...HEAD)"
+          # A renamed file counts under its old name too.
+          changed="$(git diff --name-only --no-renames "$BASE"...HEAD)"
           echo "$changed"
           touched() { if grep -qE "$1" <<<"$changed"; then echo true; else echo false; fi; }
           # The server builds health-report from crates/; both read workflows.
