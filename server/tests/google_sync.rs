@@ -613,3 +613,25 @@ async fn someone_who_lost_the_permission_cant_finish_connecting() {
     let status = ok(&mut admin, "GET", "/api/google", json!({})).await;
     assert_eq!(status["connected"], false);
 }
+
+/// The timer between two syncs must not hold up a stop.
+#[tokio::test]
+async fn the_worker_ends_when_the_server_stops() {
+    let mut cfg = Config::for_tests();
+    cfg.google = Some(GoogleConfig {
+        client_id: "client".into(),
+        client_secret: "secret".into(),
+        redirect_url: "http://localhost:8080/api/google/callback".into(),
+        sync_minutes: 60,
+        auth_url: "http://127.0.0.1:9/auth".into(),
+        token_url: "http://127.0.0.1:9/token".into(),
+        api_base: "http://127.0.0.1:9".into(),
+    });
+    let state = AppState::new(cfg).unwrap();
+    let worker = tokio::spawn(dashboard_server::google::background(state.clone()));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!worker.is_finished());
+    state.stopping.start();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), worker);
+    ended.await.expect("still waits").unwrap();
+}

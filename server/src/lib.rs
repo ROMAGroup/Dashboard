@@ -12,9 +12,11 @@ pub mod google;
 pub mod health;
 pub mod ics;
 pub mod model;
+pub mod passwords;
 pub mod routes;
 pub mod security;
 pub mod seed;
+pub mod serve;
 pub mod sourcecontrol;
 
 use std::sync::{Arc, Mutex};
@@ -37,12 +39,15 @@ pub struct AppState {
     pub db: Db,
     pub config: Arc<Config>,
     pub limiter: Arc<LoginLimiter>,
+    pub passwords: Arc<passwords::PasswordWork>,
     /// First-run setup code; `None` once any account exists.
     pub setup_code: Arc<Mutex<Option<String>>>,
     pub http: reqwest::Client,
     pub oidc: Arc<health::oidc::OidcVerifier>,
     pub ingest_limiter: Arc<health::routes::RateLimiter>,
     pub google: Arc<google::Turns>,
+    pub crowd: Arc<serve::Crowd>,
+    pub stopping: serve::Stopping,
 }
 
 impl AppState {
@@ -77,9 +82,12 @@ impl AppState {
             ingest_limiter: Arc::new(health::routes::RateLimiter::default()),
             config: Arc::new(config),
             limiter: Arc::new(LoginLimiter::default()),
+            passwords: Arc::default(),
             setup_code: Arc::new(Mutex::new(setup_code)),
             http,
             google: Arc::default(),
+            crowd: Arc::default(),
+            stopping: Default::default(),
         })
     }
 
@@ -121,6 +129,7 @@ pub fn router(state: AppState) -> Router {
         state.clone(),
         security::csrf_guard,
     ))
+    .layer(middleware::from_fn_with_state(state.clone(), serve::share))
     .layer(middleware::from_fn_with_state(
         state.clone(),
         security::hsts,

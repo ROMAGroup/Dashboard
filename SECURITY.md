@@ -11,8 +11,8 @@ or tell the studio lead privately (not in a public issue).
 | Area | How |
 |---|---|
 | Accounts | No default credentials. The first admin is created with a one-time setup code printed to the server log (or `create-admin` on the command line). Everyone else joins by single-use invite links that expire in 7 days. |
-| Passwords | Argon2id, 12-character minimum. Login is rate limited per IP and per email; unknown emails cost the same time as wrong passwords. |
-| Sessions | 256-bit random tokens, stored only as SHA-256 hashes. Cookie is `HttpOnly`, `SameSite=Strict`, `Secure` with the `__Host-` prefix in production. 14-day sliding expiry; "sign out everywhere"; disabling a user ends their sessions. |
+| Passwords | Argon2id, 12-character minimum. Wrong passwords are limited per network and per account, without locking people out of browsers they signed in with (docs/architecture.md); unknown emails cost the same time as wrong passwords. |
+| Sessions | 256-bit random tokens, stored only as SHA-256 hashes. Cookie is `HttpOnly`, `SameSite=Strict`, `Secure` with the `__Host-` prefix in production. 14-day sliding expiry; "sign out everywhere"; disabling a user ends their sessions. A second cookie, kept for 180 days, marks a browser that signed in before; it opens nothing. |
 | CSRF | Every state-changing API call needs the `X-Roma-Request` header and a matching `Origin`. |
 | Access | Roles are sets of permissions (Admin, Member, Viewer built in; admins can add more). Nobody can grant a permission, or change a role or account more powerful than their own. Entries are studio-wide or team-only; one SQL filter enforces it for lists, search, calendar, history and exports. History only shows rows that were and still are visible to you. |
 | Rate limits | Behind a trusted proxy the client IP is the last `X-Forwarded-For` entry (the one the proxy added), so clients can't forge it. |

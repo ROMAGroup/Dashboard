@@ -32,7 +32,9 @@ DASHBOARD_TRUST_PROXY=true
 DASHBOARD_SECRET_KEY=<output of: dashboard-server gen-key>
 ```
 Keep `DASHBOARD_BIND=127.0.0.1:8080` so only the tunnel on this computer can
-reach the app directly. `dashboard.env` holds secrets: never share it or put it
+reach the app directly. `DASHBOARD_TRUST_PROXY=true` is right only because of
+that: it believes the visitor's address the tunnel passes on, which the limits
+on wrong passwords count by. `dashboard.env` holds secrets: never share it or put it
 in the repo.
 
 ## 3. Put it on the internet, with HTTPS

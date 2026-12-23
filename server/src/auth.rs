@@ -1,13 +1,16 @@
 //! Sessions, the signed-in user extractor, roles and login rate limiting.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use axum::Json;
 use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
+use axum::http::header::SET_COOKIE;
 use axum::http::request::Parts;
+use axum::response::{AppendHeaders, IntoResponse, Response};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -332,6 +335,24 @@ pub fn read_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
+/// The session a request comes with, as the database names it.
+pub fn session_hash(state: &AppState, headers: &HeaderMap) -> AppResult<String> {
+    read_cookie(headers, state.config.session_cookie_name())
+        .map(|token| crypto::hash_token(&token))
+        .ok_or(AppError::Unauthorized)
+}
+
+/// For work that waited since `CurrentUser` was read: whether the session is
+/// still there and its account still open.
+pub fn still_signed_in(conn: &Connection, session: &str) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ?1 AND u.disabled = 0)",
+        [session],
+        |r| r.get(0),
+    )?)
+}
+
 impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = AppError;
 
@@ -339,9 +360,7 @@ impl FromRequestParts<AppState> for CurrentUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let token = read_cookie(&parts.headers, state.config.session_cookie_name())
-            .ok_or(AppError::Unauthorized)?;
-        let hash = crypto::hash_token(&token);
+        let hash = session_hash(state, &parts.headers)?;
         state
             .db
             .call(move |conn| {
@@ -373,6 +392,78 @@ impl FromRequestParts<AppState> for CurrentUser {
     }
 }
 
+/// The browser someone signs in with.
+pub struct Visitor {
+    user_agent: String,
+    network: Option<String>,
+    /// The cookie that says this browser signed in before.
+    device: Option<String>,
+}
+
+impl Visitor {
+    pub fn new(state: &AppState, headers: &HeaderMap, peer: SocketAddr) -> Self {
+        let agent = headers.get(axum::http::header::USER_AGENT);
+        let agent = agent.and_then(|v| v.to_str().ok()).unwrap_or("");
+        Visitor {
+            user_agent: agent.to_string(),
+            network: client_ip(headers, Some(peer.ip()), state.config.trust_proxy).map(network),
+            device: read_cookie(headers, state.config.device_cookie_name()),
+        }
+    }
+}
+
+/// How well an account knows the place a sign-in comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    /// A browser it signed in with, by the hash of its cookie.
+    Device(String),
+    Network,
+    Unknown,
+}
+
+/// A browser that keeps its cookie stays known this long after a sign-in.
+const DEVICE_DAYS: i64 = 180;
+const NETWORK_DAYS: i64 = 14;
+
+fn network_hash(user_id: i64, network: &str) -> String {
+    crypto::hash_token(&format!("{user_id}@{network}"))
+}
+
+/// Whether `user_id` signed in from there lately.
+pub fn find_place(conn: &Connection, user_id: i64, from: &Visitor) -> AppResult<Place> {
+    let known = |place: &str| -> AppResult<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM known_places
+             WHERE user_id = ?1 AND place = ?2 AND expires_at > ?3)",
+            params![user_id, place, now()],
+            |r| r.get(0),
+        )?)
+    };
+    if let Some(device) = from.device.as_deref().map(crypto::hash_token)
+        && known(&device)?
+    {
+        return Ok(Place::Device(device));
+    }
+    match &from.network {
+        Some(n) if known(&network_hash(user_id, n))? => Ok(Place::Network),
+        _ => Ok(Place::Unknown),
+    }
+}
+
+/// Ends every session and forgets every place: nothing left over from
+/// before opens the account or its own count of tries.
+pub fn sign_out_everywhere(conn: &Connection, user_id: i64) -> AppResult<()> {
+    conn.execute("DELETE FROM sessions WHERE user_id = ?1", [user_id])?;
+    conn.execute("DELETE FROM known_places WHERE user_id = ?1", [user_id])?;
+    Ok(())
+}
+
+/// What a browser keeps after signing in.
+pub struct SignedIn {
+    session: String,
+    device: String,
+}
+
 /// Creates a session row and returns the raw token for the cookie.
 pub fn create_session(conn: &Connection, user_id: i64, user_agent: &str) -> AppResult<String> {
     let token = crypto::random_token();
@@ -391,135 +482,383 @@ pub fn create_session(conn: &Connection, user_id: i64, user_agent: &str) -> AppR
     Ok(token)
 }
 
-pub fn session_cookie(state: &AppState, token: &str) -> String {
+/// Starts a session, and makes the browser and its network known.
+pub fn sign_in(conn: &Connection, user_id: i64, from: &Visitor) -> AppResult<SignedIn> {
+    let after = |days| ts(chrono::Utc::now() + chrono::Duration::days(days));
+    let device = match (find_place(conn, user_id, from)?, &from.device) {
+        (Place::Device(_), Some(token)) => token.clone(),
+        _ => crypto::random_token(),
+    };
+    let known = Some(crypto::hash_token(&device));
+    let network = from.network.as_ref().map(|n| network_hash(user_id, n));
+    for (place, days) in [(known, DEVICE_DAYS), (network, NETWORK_DAYS)] {
+        conn.execute(
+            "INSERT INTO known_places (user_id, place, expires_at)
+             SELECT ?1, ?2, ?3 WHERE ?2 IS NOT NULL
+             ON CONFLICT DO UPDATE SET expires_at = excluded.expires_at",
+            params![user_id, place, after(days)],
+        )?;
+    }
+    let session = create_session(conn, user_id, &from.user_agent)?;
+    Ok(SignedIn { session, device })
+}
+
+fn cookie(state: &AppState, name: &str, value: &str, days: i64) -> String {
     let secure = if state.config.cookie_secure {
         "; Secure"
     } else {
         ""
     };
     format!(
-        "{}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
-        state.config.session_cookie_name(),
-        token,
-        SESSION_DAYS * 86400,
-        secure
+        "{name}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+        days * 86400
     )
 }
 
-pub fn clear_cookie(state: &AppState) -> String {
-    let secure = if state.config.cookie_secure {
-        "; Secure"
-    } else {
-        ""
-    };
-    format!(
-        "{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}",
-        state.config.session_cookie_name(),
-        secure
-    )
+/// The answer to a sign-in.
+pub fn signed_in(state: &AppState, s: SignedIn) -> Response {
+    let c = &state.config;
+    let session = cookie(state, c.session_cookie_name(), &s.session, SESSION_DAYS);
+    let device = cookie(state, c.device_cookie_name(), &s.device, DEVICE_DAYS);
+    with_cookies([Some(session), Some(device)])
 }
 
-/// Counts failed sign-ins per IP and per email in a sliding window.
+/// The answer to signing out, here or everywhere. Here, the browser stays a
+/// known one: its cookie opens nothing.
+pub fn signed_out(state: &AppState, everywhere: bool) -> Response {
+    let c = &state.config;
+    with_cookies([
+        Some(cookie(state, c.session_cookie_name(), "", 0)),
+        everywhere.then(|| cookie(state, c.device_cookie_name(), "", 0)),
+    ])
+}
+
+fn with_cookies(cookies: [Option<String>; 2]) -> Response {
+    let set = cookies.into_iter().flatten().map(|c| (SET_COOKIE, c));
+    let body = Json(serde_json::json!({ "ok": true }));
+    (AppendHeaders(set), body).into_response()
+}
+
+/// Counts sign-in attempts in a sliding window. An attempt is counted before
+/// its password is checked and only a right password takes it back, so many
+/// at once can't all pass before the first one is counted.
 #[derive(Default)]
 pub struct LoginLimiter {
-    failures: Mutex<HashMap<String, Vec<Instant>>>,
+    counts: Mutex<Counts>,
+}
+
+#[derive(Default)]
+struct Counts {
+    attempts: HashMap<String, Vec<Instant>>,
+    /// Size at which to drop what is out of date next. It doubles with what
+    /// is left, so a flood of names doesn't cost a full scan each.
+    prune_at: usize,
 }
 
 const WINDOW: Duration = Duration::from_secs(15 * 60);
-const MAX_PER_IP: usize = 20;
-const MAX_PER_EMAIL: usize = 8;
+/// Per account from one network or known browser. Strict: this is where
+/// guessing happens.
+const MAX_PER_PAIR: usize = 8;
+const MAX_PER_NETWORK: usize = 20;
+/// The same two for an IPv6 /48, which one customer may have to themselves
+/// (65,536 networks) and many may share.
+const MAX_PER_PAIR_48: usize = 24;
+const MAX_PER_48: usize = 60;
+/// Per account from everywhere it isn't known. It bounds guessing from many
+/// networks at once, and while it is used up a new place can't get in.
+const MAX_PER_ACCOUNT: usize = 100;
 
-/// What a failed sign-in is counted under. The address is hashed, so what
-/// someone types takes the same little memory however long it is.
-fn email_key(email: &str) -> String {
-    format!("email:{}", crypto::hash_token(email))
+/// The network an address belongs to, for counting. One IPv6 customer gets a
+/// whole /64, so its addresses count as one.
+pub fn network(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+    }
+}
+
+/// The most one customer may have: an IPv6 /48, or an IPv4 address.
+pub fn wide_network(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2])
+        }
+        v4 => network(v4),
+    }
+}
+
+/// One counted attempt. Dropping it keeps it counted.
+#[must_use]
+pub struct Attempt<'a> {
+    limiter: &'a LoginLimiter,
+    keys: Vec<String>,
+    at: Instant,
+}
+
+impl Attempt<'_> {
+    /// The password was never looked at, so nothing was learned about the
+    /// account. A network still pays: asking is what keeps the hashes busy.
+    pub fn not_checked(mut self) {
+        self.keys.retain(|k| !k.starts_with("net:"));
+        self.right();
+    }
+
+    /// The right password doesn't count.
+    pub fn right(self) {
+        let mut c = self.limiter.lock();
+        for k in &self.keys {
+            if let Some(v) = c.attempts.get_mut(k) {
+                if let Some(i) = v.iter().position(|t| *t == self.at) {
+                    v.swap_remove(i);
+                }
+                if v.is_empty() {
+                    c.attempts.remove(k);
+                }
+            }
+        }
+    }
+
+    /// The right password at a sign-in: this place starts afresh with this
+    /// account.
+    pub fn signed_in(self) {
+        self.limiter.lock().attempts.remove(&self.keys[0]);
+        self.right();
+    }
 }
 
 impl LoginLimiter {
-    fn count(&self, key: &str) -> usize {
-        let mut map = self.failures.lock().unwrap_or_else(|p| p.into_inner());
-        let cutoff = Instant::now() - WINDOW;
-        let entry = map.entry(key.to_string()).or_default();
-        entry.retain(|t| *t > cutoff);
-        entry.len()
+    fn lock(&self) -> std::sync::MutexGuard<'_, Counts> {
+        self.counts.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn check(&self, ip: Option<IpAddr>, email: &str) -> AppResult<()> {
-        let ip_blocked = ip.is_some_and(|ip| self.count(&format!("ip:{ip}")) >= MAX_PER_IP);
-        if ip_blocked || self.count(&email_key(email)) >= MAX_PER_EMAIL {
-            return Err(AppError::TooManyRequests);
-        }
-        Ok(())
+    /// Counts an attempt, or refuses it if there were too many. The address
+    /// typed is hashed, so it takes the same little memory however long it is.
+    pub fn attempt(&self, ip: Option<IpAddr>, email: &str, from: &Place) -> AppResult<Attempt<'_>> {
+        let account = crypto::hash_token(email);
+        let limits = match (from, ip) {
+            // Its own count and no other, so nobody else can use it up.
+            (Place::Device(device), _) => vec![(format!("{account}@{device}"), MAX_PER_PAIR)],
+            (_, None) => vec![
+                (format!("{account}@?"), MAX_PER_PAIR),
+                (account, MAX_PER_ACCOUNT),
+            ],
+            (_, Some(ip)) => {
+                let net = network(ip);
+                let mut limits = vec![
+                    (format!("{account}@{net}"), MAX_PER_PAIR),
+                    (format!("net:{net}"), MAX_PER_NETWORK),
+                ];
+                if *from == Place::Unknown {
+                    if ip.to_canonical().is_ipv6() {
+                        let wide = wide_network(ip);
+                        limits.push((format!("{account}@{wide}"), MAX_PER_PAIR_48));
+                        limits.push((format!("net:{wide}"), MAX_PER_48));
+                    }
+                    limits.push((account, MAX_PER_ACCOUNT));
+                }
+                limits
+            }
+        };
+        self.count(limits)
     }
 
-    pub fn fail(&self, ip: Option<IpAddr>, email: &str) {
-        let mut map = self.failures.lock().unwrap_or_else(|p| p.into_inner());
-        let n = Instant::now();
-        if let Some(ip) = ip {
-            map.entry(format!("ip:{ip}")).or_default().push(n);
-        }
-        map.entry(email_key(email)).or_default().push(n);
-        // Keep memory bounded if someone sprays random emails.
-        if map.len() > 10_000 {
-            let cutoff = n - WINDOW;
-            map.retain(|_, v| v.iter().any(|t| *t > cutoff));
-        }
+    /// Counts a check of a signed-in person's current password.
+    pub fn attempt_current(&self, user_id: i64) -> AppResult<Attempt<'_>> {
+        self.count(vec![(format!("user:{user_id}"), MAX_PER_PAIR)])
     }
 
-    pub fn succeed(&self, email: &str) {
-        let mut map = self.failures.lock().unwrap_or_else(|p| p.into_inner());
-        map.remove(&email_key(email));
+    /// Checks every limit and counts under every key in one step.
+    fn count(&self, limits: Vec<(String, usize)>) -> AppResult<Attempt<'_>> {
+        let at = Instant::now();
+        let mut c = self.lock();
+        c.prune(at);
+        for (key, max) in &limits {
+            if let Some(v) = c.attempts.get_mut(key) {
+                v.retain(|t| at.duration_since(*t) < WINDOW);
+                if v.len() >= *max {
+                    return Err(AppError::TooManyRequests);
+                }
+            }
+        }
+        let keys: Vec<String> = limits.into_iter().map(|(k, _)| k).collect();
+        for key in &keys {
+            c.attempts.entry(key.clone()).or_default().push(at);
+        }
+        Ok(Attempt {
+            limiter: self,
+            keys,
+            at,
+        })
     }
 }
 
-/// Client IP: the socket peer, or the first `X-Forwarded-For` hop when the
-/// operator says a trusted proxy sits in front.
+impl Counts {
+    fn prune(&mut self, now: Instant) {
+        if self.attempts.len() < self.prune_at.max(1024) {
+            return;
+        }
+        self.attempts
+            .retain(|_, v| v.iter().any(|t| now.duration_since(*t) < WINDOW));
+        self.prune_at = self.attempts.len() * 2;
+    }
+}
+
 /// The client's IP for rate limiting. Behind a trusted proxy this is the
 /// *last* `X-Forwarded-For` entry, the one our proxy added: earlier entries
-/// come from the client and can be forged.
+/// come from the client and can be forged. Some proxies add the port too.
 pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> Option<IpAddr> {
     if trust_proxy
         && let Some(ip) = headers
             .get_all("x-forwarded-for")
             .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
             .next_back()
-            .and_then(|v| v.trim().parse().ok())
+            // As bytes: what a client put first may not be text at all.
+            .and_then(|v| v.as_bytes().rsplit(|b| *b == b',').next())
+            .and_then(|v| {
+                let v = std::str::from_utf8(v).ok()?.trim();
+                v.parse::<SocketAddr>()
+                    .map(|a| a.ip())
+                    .or_else(|_| v.trim_matches(['[', ']']).parse())
+                    .ok()
+            })
     {
         return Some(ip);
     }
     peer
 }
 
+/// `client_ip` as the network that requests are counted under.
+pub fn client_network(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> String {
+    client_ip(headers, Some(peer.ip()), trust_proxy)
+        .map(network)
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn ip(s: &str) -> Option<IpAddr> {
+        Some(s.parse().unwrap())
+    }
+
+    /// From somewhere the account doesn't know.
+    fn try_from<'a>(l: &'a LoginLimiter, from: &str, email: &str) -> AppResult<Attempt<'a>> {
+        l.attempt(ip(from), email, &Place::Unknown)
+    }
+
     #[test]
     fn limiter_blocks_after_repeated_failures() {
         let l = LoginLimiter::default();
-        let ip: Option<IpAddr> = Some("10.0.0.1".parse().unwrap());
-        for _ in 0..MAX_PER_EMAIL {
-            assert!(l.check(ip, "a@x").is_ok());
-            l.fail(ip, "a@x");
+        let from = "10.0.0.1";
+        for _ in 0..MAX_PER_PAIR - 1 {
+            assert!(try_from(&l, from, "a@x").is_ok());
         }
-        assert!(l.check(ip, "a@x").is_err());
-        assert!(l.check(ip, "b@x").is_ok());
-        l.succeed("a@x");
-        assert!(l.check(ip, "a@x").is_ok());
+        try_from(&l, from, "a@x").unwrap().signed_in();
+        // The right password starts afresh, and isn't itself a failure.
+        for _ in 0..MAX_PER_PAIR {
+            assert!(try_from(&l, from, "a@x").is_ok());
+        }
+        assert!(try_from(&l, from, "a@x").is_err());
+        assert!(try_from(&l, from, "b@x").is_ok());
+        for _ in 0..MAX_PER_PAIR * 2 {
+            l.attempt_current(7).unwrap().right();
+        }
+    }
+
+    /// One whose password was never looked at says nothing about the account,
+    /// but the network that asked has used a turn.
+    #[test]
+    fn being_busy_is_paid_by_the_network_not_the_account() {
+        let l = LoginLimiter::default();
+        for i in 0..MAX_PER_NETWORK {
+            let from = format!("2001:db8:1:1::{i:x}");
+            try_from(&l, &from, "a@x").unwrap().not_checked();
+        }
+        assert!(try_from(&l, "2001:db8:1:1::1", "a@x").is_err());
+        assert_eq!(l.lock().attempts.len(), 2, "the /64 and its /48");
+        let own = Place::Device("d".into());
+        for _ in 0..MAX_PER_NETWORK * 2 {
+            l.attempt(ip("192.0.2.1"), "a@x", &own)
+                .unwrap()
+                .not_checked();
+        }
+    }
+
+    #[test]
+    fn a_stranger_cannot_lock_an_account_but_many_cannot_guess_it_either() {
+        let l = LoginLimiter::default();
+        let home = ip("192.0.2.55");
+        for _ in 0..MAX_PER_PAIR {
+            let _ = try_from(&l, "203.0.113.1", "a@x").unwrap();
+        }
+        assert!(try_from(&l, "203.0.113.1", "a@x").is_err());
+        // From everywhere at once there is still an end to it...
+        let tried = (0..100_u8)
+            .flat_map(|n| std::iter::repeat_n(n, 3))
+            .filter(|n| try_from(&l, &format!("198.51.100.{n}"), "a@x").is_ok())
+            .count();
+        assert_eq!(tried, MAX_PER_ACCOUNT - MAX_PER_PAIR);
+        assert!(l.attempt(home, "a@x", &Place::Unknown).is_err());
+        // ...which doesn't bind where the owner signs in from, except for
+        // the strict count of that network.
+        for _ in 0..MAX_PER_PAIR {
+            assert!(l.attempt(home, "a@x", &Place::Network).is_ok());
+        }
+        assert!(l.attempt(home, "a@x", &Place::Network).is_err());
+        // Nor a browser it signed in with, whoever shares its network.
+        let own = Place::Device("d".into());
+        for _ in 0..MAX_PER_PAIR {
+            assert!(l.attempt(home, "a@x", &own).is_ok());
+        }
+        assert!(l.attempt(home, "a@x", &own).is_err());
+    }
+
+    /// A provider may hand one customer a whole /48: 65,536 networks.
+    #[test]
+    fn one_customers_many_networks_have_an_end_together() {
+        let l = LoginLimiter::default();
+        let tries = |account: &dyn Fn(usize) -> String| {
+            (0..400)
+                .filter(|i| try_from(&l, &format!("2001:db8:5:{i:x}::1"), &account(*i)).is_ok())
+                .count()
+        };
+        assert_eq!(tries(&|_| "a@x".into()), MAX_PER_PAIR_48);
+        let left = MAX_PER_48 - MAX_PER_PAIR_48;
+        assert_eq!(tries(&|i| format!("{i}@x")), left);
+        // Neighbours of the owner's network don't lock it.
+        let home = ip("2001:db8:5:ffff::1");
+        assert!(l.attempt(home, "a@x", &Place::Network).is_ok());
+    }
+
+    #[test]
+    fn a_flood_of_names_stays_cheap_and_is_forgotten() {
+        let l = LoginLimiter::default();
+        for i in 0..5_000 {
+            let _ = l
+                .attempt(None, &format!("u{i}@x"), &Place::Unknown)
+                .unwrap();
+        }
+        let mut c = l.lock();
+        assert_eq!(c.attempts.len(), 10_000);
+        // Doubling: the next full scan is far off, not on every attempt.
+        assert!(c.prune_at >= 8192, "{}", c.prune_at);
+        c.prune_at = 0;
+        c.prune(Instant::now() + WINDOW);
+        assert_eq!(c.attempts.len(), 0);
     }
 
     #[test]
     fn a_failed_sign_in_takes_the_same_memory_whatever_was_typed() {
         let l = LoginLimiter::default();
         for email in ["a@x".to_string(), "a".repeat(1_000_000)] {
-            assert!(l.check(None, &email).is_ok());
-            l.fail(None, &email);
+            assert!(try_from(&l, "2001:db8::1", &email).is_ok());
         }
-        let map = l.failures.lock().unwrap();
-        assert_eq!(map.len(), 2);
-        assert!(map.keys().all(|k| k.len() < 100));
+        assert!(l.lock().attempts.keys().all(|k| k.len() < 100));
     }
 
     #[test]
@@ -575,6 +914,40 @@ mod tests {
             Some("203.0.113.7".parse().unwrap())
         );
         assert_eq!(client_ip(&h, peer, false), peer);
+        for (sent, meant) in [
+            ("198.51.100.7:41234", "198.51.100.7"),
+            ("[2001:db8::7]:443", "2001:db8::7"),
+            ("[2001:db8::7]", "2001:db8::7"),
+            ("2001:db8::7", "2001:db8::7"),
+            ("unknown", "127.0.0.1"),
+        ] {
+            h.insert("x-forwarded-for", sent.parse().unwrap());
+            assert_eq!(client_ip(&h, peer, true), ip(meant), "{sent}");
+        }
+        // What a client put before it can't hide it, text or not.
+        let odd = axum::http::HeaderValue::from_bytes(b"\xff, 203.0.113.7").unwrap();
+        h.insert("x-forwarded-for", odd.clone());
+        assert_eq!(client_ip(&h, peer, true), ip("203.0.113.7"));
+        h.insert("x-forwarded-for", odd);
+        h.append("x-forwarded-for", "203.0.113.8".parse().unwrap());
+        assert_eq!(client_ip(&h, peer, true), ip("203.0.113.8"));
+    }
+
+    #[test]
+    fn one_ipv6_customer_counts_as_one_network() {
+        let net = |s: &str| network(s.parse().unwrap());
+        assert_eq!(net("2001:db8:1:1::1"), net("2001:db8:1:1:ffff::9"));
+        assert_ne!(net("2001:db8:1:1::1"), net("2001:db8:1:2::1"));
+        assert_eq!(net("::ffff:192.0.2.1"), net("192.0.2.1"));
+        assert_ne!(net("192.0.2.1"), net("192.0.2.2"));
+        // For uploads and public pages too.
+        let peer = "127.0.0.1:1".parse().unwrap();
+        let [one, two] = ["2001:db8:1:1::1", "2001:db8:1:1:ffff::9"].map(|from| {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-for", from.parse().unwrap());
+            client_network(&h, peer, true)
+        });
+        assert_eq!(one, two);
     }
 
     #[test]

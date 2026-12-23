@@ -1,5 +1,5 @@
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
@@ -16,6 +16,8 @@ pub enum AppError {
     NotFound,
     Conflict(String),
     TooManyRequests,
+    /// Too much is waiting already. Trying again soon will work.
+    Busy,
     Unavailable(String),
     Internal(String),
 }
@@ -53,6 +55,11 @@ impl From<serde_json::Error> for AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        let retry_after = match self {
+            AppError::TooManyRequests => Some("60"),
+            AppError::Busy => Some("2"),
+            _ => None,
+        };
         let (status, message) = match self {
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "Sign in to continue.".into()),
@@ -68,6 +75,10 @@ impl IntoResponse for AppError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many attempts. Wait a few minutes and try again.".into(),
             ),
+            AppError::Busy => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The server is busy. Try again in a moment.".into(),
+            ),
             AppError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
             AppError::Internal(detail) => {
                 tracing::error!(%detail, "internal error");
@@ -77,6 +88,11 @@ impl IntoResponse for AppError {
                 )
             }
         };
-        (status, Json(json!({ "error": message }))).into_response()
+        let mut res = (status, Json(json!({ "error": message }))).into_response();
+        if let Some(seconds) = retry_after {
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static(seconds));
+        }
+        res
     }
 }

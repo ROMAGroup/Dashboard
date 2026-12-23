@@ -56,6 +56,11 @@ impl Turns {
         self.lock.lock().await
     }
 
+    /// Waits for a running sync, which stops after the event it is on.
+    pub async fn finish(&self) {
+        drop(self.turn().await);
+    }
+
     fn wanted(&self) -> bool {
         self.waiting.load(Ordering::SeqCst) > 0
     }
@@ -955,7 +960,10 @@ pub async fn background(state: AppState) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(g.sync_minutes * 60));
     tick.tick().await;
     loop {
-        tick.tick().await;
+        tokio::select! {
+            () = state.stopping.wait() => return,
+            _ = tick.tick() => {}
+        }
         let connected = state
             .db
             .call(|c| {
