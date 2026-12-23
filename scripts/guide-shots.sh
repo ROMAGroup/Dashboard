@@ -33,7 +33,7 @@ unset GUIDE_NOW
 if [ "$(uname -s)" = Linux ]; then
   rustc --edition 2024 -O --crate-type cdylib -o "$tmp/fixed_clock.so" "$root/scripts/fixed-clock.rs"
   clock=(env "LD_PRELOAD=$tmp/fixed_clock.so" "FIXED_CLOCK=$(date -u -d "$now" +%s)")
-  export GUIDE_NOW="$now"
+  export GUIDE_NOW="${now:?needs a date}"
 else
   echo "Not on Linux: these pictures show today's date. Don't commit them." >&2
 fi
@@ -41,7 +41,7 @@ password="$(${clock[@]+"${clock[@]}"} "$bin" seed-demo | awk '$1 == "admin" { pr
 ${clock[@]+"${clock[@]}"} "$bin" >"$tmp/server.log" 2>&1 &
 server_pid=$!
 for _ in $(seq 50); do curl -sf "http://localhost:$port/" >/dev/null && break; sleep 0.2; done
-if [ -n "${GUIDE_NOW:-}" ] && ! curl -sI "http://localhost:$port/" | grep -qi "^date: $(LC_ALL=C date -u -d "$now" '+%a, %d %b %Y %H:%M:%S GMT')"; then
+if [ "${#clock[@]}" -gt 0 ] && ! curl -sI "http://localhost:$port/" | grep -qi "^date: $(LC_ALL=C date -u -d "$now" '+%a, %d %b %Y %H:%M:%S GMT')"; then
   echo "The demo server didn't take the fixed date $now." >&2
   exit 1
 fi
