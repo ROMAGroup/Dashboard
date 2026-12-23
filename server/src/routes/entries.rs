@@ -77,7 +77,7 @@ pub struct Entry {
 
 const SELECT: &str = "SELECT e.id, e.kind, e.title, e.body, e.date_start, e.date_end, e.all_day, e.status,
     e.progress, e.pinned, e.visibility, e.team_id, e.info_type_id, e.parent_id, e.data, e.source,
-    e.google_event_id, e.created_by, cu.name, e.created_at, uu.name, e.updated_at, e.archived_at
+    CASE WHEN e.google_version IS NOT NULL THEN e.google_event_id END, e.created_by, cu.name, e.created_at, uu.name, e.updated_at, e.archived_at
     FROM entries e LEFT JOIN users cu ON cu.id = e.created_by LEFT JOIN users uu ON uu.id = e.updated_by";
 
 /// How much of each text a list sends, and how much it sends in all.

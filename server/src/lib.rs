@@ -4,11 +4,13 @@
 pub mod activity;
 pub mod agents;
 pub mod auth;
+pub mod backup;
 pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod error;
 pub mod google;
+pub mod google_queue;
 pub mod health;
 pub mod ics;
 pub mod model;

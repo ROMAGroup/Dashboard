@@ -112,6 +112,7 @@ pub fn api() -> Router<AppState> {
         .route("/google/connect", post(crate::google::connect))
         .route("/google/callback", get(crate::google::callback))
         .route("/google/sync", post(crate::google::sync_now))
+        .route("/google/retry", post(crate::google::retry))
         // Admin
         .route("/admin/export", get(admin::export))
         // Software health (reads shared with /v1, plus management)

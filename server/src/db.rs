@@ -12,6 +12,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use tokio::sync::Semaphore;
 
+use crate::backup;
+use crate::crypto;
 use crate::error::{AppError, AppResult};
 
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -28,7 +30,47 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (11, include_str!("../migrations/0011_google_events.sql")),
     (12, include_str!("../migrations/0012_known_places.sql")),
     (13, include_str!("../migrations/0013_indexes.sql")),
+    (
+        14,
+        include_str!("../migrations/0014_versions_and_google_queue.sql"),
+    ),
 ];
+
+/// What a migration says. Line ends don't count: Git may change them.
+fn checksum(sql: &str) -> String {
+    crypto::hash_token(&sql.replace('\r', ""))
+}
+
+/// The version of a database, 0 for an empty one. Fails when this program
+/// doesn't know it: opening it anyway could lose what a newer one wrote.
+pub fn known_version(conn: &Connection) -> AppResult<i64> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let newest = MIGRATIONS.last().map_or(0, |(v, _)| *v);
+    if version > newest {
+        return Err(AppError::internal(format!(
+            "the database is version {version} and this program knows only up to {newest}. Use the newer program, or a copy from before it"
+        )));
+    }
+    let recorded: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'schema_migrations')",
+        [],
+        |r| r.get(0),
+    )?;
+    if recorded {
+        let mut stmt = conn.prepare("SELECT version, sha256 FROM schema_migrations")?;
+        let applied = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in applied {
+            let (v, sha) = row?;
+            let ours = MIGRATIONS.iter().find(|(m, _)| *m == v);
+            if ours.is_none_or(|(_, sql)| checksum(sql) != sha) {
+                return Err(AppError::internal(format!(
+                    "migration {v} of this database isn't the one this program has, so its tables may differ. Use the program that made it"
+                )));
+            }
+        }
+    }
+    Ok(version)
+}
 
 /// How many may wait for a connection, and how long.
 #[derive(Clone, Copy)]
@@ -221,11 +263,32 @@ impl Db {
 
     pub fn open_with(path: &Path, queue: Queue) -> AppResult<Self> {
         let in_memory = path.as_os_str() == ":memory:";
+        let path = &backup::real_path(path);
         let mut conn = if in_memory {
             Connection::open_in_memory()?
         } else {
+            backup::make_private(path)?;
             Connection::open(path)?
         };
+        let version = known_version(&conn)?;
+        let newest = MIGRATIONS.last().map_or(0, |(v, _)| *v);
+        let mut before = None;
+        if !in_memory && version > 0 && version < newest {
+            // Without the copy there would be no way back.
+            let dir = path.with_file_name("backups");
+            // Only a start makes these, and this is one.
+            backup::clear_partials(&dir, "version-", Duration::ZERO);
+            backup::create_private_dir(&dir)
+                .map_err(|e| AppError::internal(format!("can't create {}: {e}", dir.display())))?;
+            let at = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+            let copy = dir.join(format!("version-{version}-{at}.sqlite3"));
+            backup::copy(&conn, &copy)?;
+            tracing::info!(
+                "copied the database to {} before changing it",
+                copy.display()
+            );
+            before = Some(copy);
+        }
         // Takes the write lock at the start of a transaction, so one that
         // reads first can't find at its first write that another program
         // changed what it read.
@@ -239,7 +302,16 @@ impl Db {
         // What is left of a large one, once it has started again.
         conn.pragma_update(None, "journal_size_limit", LOG_BYTES as i64 / 2)?;
         let mut db = Self::from_writer(conn, queue);
-        db.migrate()?;
+        if let Err(e) = db.migrate() {
+            // Nothing changed, so the copy is one too many. A host that
+            // starts the app over and over would fill the disk with them.
+            if let Some(copy) = before
+                && db.with(|c| known_version(c)).is_ok_and(|v| v == version)
+            {
+                let _ = std::fs::remove_file(copy);
+            }
+            return Err(e);
+        }
         if !in_memory {
             let cores = std::thread::available_parallelism().map_or(2, usize::from);
             let readers = (0..cores.clamp(2, 4))
@@ -270,6 +342,18 @@ impl Db {
 
     fn migrate_conn(conn: &mut Connection) -> AppResult<()> {
         let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // What was applied, so that a changed migration is noticed. Databases
+        // from before this table get what they must have been made with.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                 version INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, applied_at TEXT)",
+        )?;
+        for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= current) {
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, sha256) VALUES (?1, ?2)",
+                rusqlite::params![version, checksum(sql)],
+            )?;
+        }
         // Rebuilding a table other tables point at needs foreign keys off,
         // which SQLite allows only outside a transaction. Each migration is
         // checked before it commits instead, so none can leave a dangling row.
@@ -292,6 +376,10 @@ impl Db {
                     )));
                 }
                 tx.pragma_update(None, "user_version", version)?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, sha256, applied_at) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![version, checksum(sql), now()],
+                )?;
                 tx.commit()?;
                 tracing::info!(version, "applied database migration");
             }
@@ -522,6 +610,66 @@ mod tests {
             ),
             Vec::<String>::new()
         );
+    }
+
+    /// SQLite keeps the log beside the real file, so its size is there too.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_databases_log_is_found() {
+        let dir = std::env::temp_dir().join(format!("dash-link-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("disk")).unwrap();
+        let (link, real) = (dir.join("link"), dir.join("disk/real"));
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let db = Db::open(&link).unwrap();
+        assert_eq!(db.0.path, real);
+        assert!(dir.join("disk/real-wal").exists());
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Git writes them on Windows; the migration is the same.
+    #[test]
+    fn line_ends_do_not_change_a_migration() {
+        assert_eq!(checksum("a;\r\nb;\r\n"), checksum("a;\nb;\n"));
+        assert_ne!(checksum("a;\nb;\n"), checksum("a; b;\n"));
+    }
+
+    /// 0014 counts versions. What Google had stays sent, what it hadn't goes.
+    #[test]
+    fn counting_versions_sends_nothing_again() {
+        let conn = Connection::open_in_memory().unwrap();
+        for (v, sql) in MIGRATIONS.iter().filter(|(v, _)| *v < 14) {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", v).unwrap();
+        }
+        for (synced, updated) in [("'b'", "a"), ("'b'", "b"), ("'b'", "c"), ("NULL", "a")] {
+            conn.execute_batch(&format!(
+                "INSERT INTO entries (kind, title, visibility, created_at, updated_at, google_synced_at)
+                 VALUES ('event', 'x', 'studio', 'a', '{updated}', {synced})"
+            ))
+            .unwrap();
+        }
+        let db = Db::from_writer(conn, Queue::default());
+        db.migrate().unwrap();
+        db.with(|c| {
+            let sent = "SELECT google_version IS version FROM entries ORDER BY id";
+            assert_eq!(
+                rows(c, sent),
+                ["Integer(1)", "Integer(1)", "Integer(0)", "Integer(0)"]
+            );
+            // Every way of changing an entry counts, except what isn't shown.
+            c.execute_batch(
+                "UPDATE entries SET title = title WHERE id = 1;
+                 UPDATE entries SET archived_at = 'x' WHERE id = 1;
+                 UPDATE entries SET google_event_id = 'x', google_version = 1 WHERE id = 1;",
+            )?;
+            assert_eq!(
+                rows(c, "SELECT version FROM entries WHERE id = 1"),
+                ["Integer(3)"]
+            );
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// Even while another handle keeps the database open.

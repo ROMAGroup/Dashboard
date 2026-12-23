@@ -32,6 +32,19 @@ struct Fake {
     /// The account can't see the calendar; an event was deleted in Google.
     no_access: bool,
     event_gone: bool,
+    /// The ids that events came with, in the order they came: "g1" is the
+    /// first.
+    ids: Vec<String>,
+}
+
+impl Fake {
+    /// What the tests call the event with this id.
+    fn name(&self, id: &str) -> String {
+        match self.ids.iter().position(|i| i == id) {
+            Some(n) => format!("g{}", n + 1),
+            None => id.to_string(),
+        }
+    }
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -55,8 +68,12 @@ async fn fake_google() -> (String, Shared) {
                 // Google has the event before it has answered.
                 let (id, wait) = {
                     let mut f = s.lock().unwrap();
+                    let id = body["id"].as_str().unwrap().to_string();
+                    assert!(id.len() >= 5 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='v')));
+                    assert!(!f.ids.contains(&id), "an id used twice");
+                    f.ids.push(id.clone());
                     f.inserted.push(body);
-                    (format!("g{}", f.inserted.len()), f.insert_ms)
+                    (id, f.insert_ms)
                 };
                 tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
                 Json(json!({ "id": id }))
@@ -92,11 +109,14 @@ async fn fake_google() -> (String, Shared) {
                 if f.no_access || f.event_gone {
                     return StatusCode::NOT_FOUND;
                 }
+                let id = f.name(&id);
                 f.deleted.push(id);
                 StatusCode::NO_CONTENT
             })
             .patch(|State(s): State<Shared>, Path((_c, id)): Path<(String, String)>, Json(body): Json<Value>| async move {
-                s.lock().unwrap().patched.push((id, body));
+                let mut f = s.lock().unwrap();
+                let id = f.name(&id);
+                f.patched.push((id, body));
                 Json(json!({}))
             }),
         )
@@ -464,10 +484,13 @@ async fn two_syncs_at_once_send_an_event_once() {
     meeting(&mut c, "Weekly sync").await;
     let mut other = c.clone();
     let (a, b) = tokio::join!(sync(&mut c), sync(&mut other));
-    assert_eq!(
-        a["pushed"].as_u64().unwrap() + b["pushed"].as_u64().unwrap(),
-        1
-    );
+    // The second either comes in time to share the first one's answer, or
+    // finds nothing left to send.
+    let sent = |s: &Value| match s["joined"].as_bool() {
+        Some(true) => 0,
+        _ => s["pushed"].as_u64().unwrap(),
+    };
+    assert_eq!(sent(&a) + sent(&b), 1, "{a} {b}");
     assert_eq!(fake.lock().unwrap().inserted.len(), 1);
 }
 

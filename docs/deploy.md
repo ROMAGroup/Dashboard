@@ -91,9 +91,30 @@ ADMIN_EMAIL=you@example.com ADMIN_NAME="Your Name" \
 Then invite everyone from Settings > People.
 
 ## Backups
-SQLite in WAL mode. Back up with `sqlite3 dashboard.sqlite3 ".backup backup.sqlite3"`
-(safe while running) on a schedule, and keep copies off the machine.
-Settings > Data also downloads a JSON export (no secrets).
+`dashboard-server backup <folder>` as the service user, on a schedule, and
+keep copies off the machine. It is safe while the service runs; copying the
+files is not. For example, daily with systemd:
+
+```ini
+# /etc/systemd/system/roma-dashboard-backup.service
+[Service]
+Type=oneshot
+User=roma-dashboard
+UMask=0077
+EnvironmentFile=/etc/roma-dashboard.env
+ExecStart=/opt/roma-dashboard/dashboard-server backup /var/backups/roma-dashboard
+
+# /etc/systemd/system/roma-dashboard-backup.timer
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+Checking and restoring a copy: [install.md](install.md#backups).
 
 ## Upgrading
-Replace the binary and `web/`, restart. Migrations run on start.
+Replace the binary and `web/`, restart. Migrations run on start, after a copy
+of the database goes to `backups/` beside it. If that copy can't be made, the
+service doesn't start and nothing is changed.

@@ -294,6 +294,23 @@ function Integrations() {
             </dl>
             {g.last_error && <ErrorNote>Last sync failed: {g.last_error}</ErrorNote>}
             {googleError && <ErrorNote>{googleError}</ErrorNote>}
+            {!!g.stuck?.length && (
+              <div className="stack">
+                <h3>Not in Google yet</h3>
+                <ul className="plain-list">
+                  {g.stuck.map((s, i) => (
+                    <li key={i}>
+                      <strong>{s.title ?? (s.removal ? "A deleted entry's event" : "An entry you can't see")}</strong>:{" "}
+                      {s.parked ? "stopped trying. " : `tried ${s.attempts} ${s.attempts === 1 ? "time" : "times"}, trying again by itself. `}
+                      {s.error}
+                    </li>
+                  ))}
+                </ul>
+                <Button busy={gm.busy} onClick={() => gm.run(() => api.post("/google/retry")).then((r) => r && toast("Tried again"))}>
+                  Try these again
+                </Button>
+              </div>
+            )}
             <div className="form-actions">
               {(can("integrations.manage") || can("entries.create")) && (
                 <Button icon={RefreshCw} busy={gm.busy} onClick={() => gm.run(() => api.post("/google/sync")).then((r) => r && toast("Synced"))}>

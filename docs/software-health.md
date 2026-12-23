@@ -164,9 +164,9 @@ the badge (status only), so rotate the key to revoke old links.
   Full logs stay in CI, linked from each run.
 - **Retention.** Suite and failure details are purged after
   `HEALTH_DETAIL_RETENTION_DAYS` (default 90); totals and statuses stay.
-- **Limits.** 512 KB per report, 500 suites, 200 failures, 600 reports per IP
-  per 10 minutes and 1,200 per project per hour, and 30 failed authentications per IP in 10
-  minutes before a 429. Reports must be generated within 24 hours.
+- **Limits.** 512 KB per report, 500 suites, 200 failures, 600 reports per
+  network (an IPv4 address or an IPv6 /64) per 10 minutes and 1,200 per project
+  per hour, and 30 failed authentications per network in 10 minutes before a 429. Reports must be generated within 24 hours.
 
 ## Configuration
 | Variable | Default |

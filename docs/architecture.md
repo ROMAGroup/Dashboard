@@ -222,6 +222,29 @@ an event on today. Opening an entry sends all of its text; saving only the
 start of a longer one is refused, marked or not. An export is written while it
 is sent, on a connection of its own, one at a time.
 
+## Copies and migrations
+`backup.rs` copies with SQLite's own backup, in one step, so a copy is from
+one moment; it is written under another name first and read back in full.
+What a killed copy left is cleared by the next. A database that is a link stays
+one: everything that belongs to it is beside the real file.
+Before a migration, `Db::open` puts a copy in `backups/` beside the database.
+`schema_migrations` keeps each migration's checksum, and the app refuses a
+database that is newer than it or was made by a changed migration. Shipped
+migrations are pinned in `tests/backup.rs`. The files are the app's alone
+(0600, a new folder 0700).
+
+## Sending to Google
+What waits is read from the entries themselves: those whose `google_version`
+isn't their `version`, a counter that a trigger raises on every change.
+`google_queue.rs` holds what failed (`google_failures`): each item has its own
+tries and a doubling wait with some chance in it, so a bad one holds up
+nothing. Only one that Google keeps calling wrong is parked, and never one that
+has to leave Google. Trouble with Google itself (signed out, a limit used up,
+no answer) stops the sync, blames no item, and makes the schedule wait. A
+refusal that may mean one event or the whole calendar stops it too, and only
+that event waits, so the next sync begins with another. An event's id is ours and written down
+before it is sent. Asking for a sync while one waits to start joins it.
+
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row (`db.write`,
 or a transaction inside `db.call`; `tests/atomic.rs` tries every route). Edits send
