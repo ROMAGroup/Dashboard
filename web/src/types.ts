@@ -26,6 +26,8 @@ export interface RoleDef {
   builtin: boolean;
   locked: boolean;
   user_count: number;
+  /** Goes up with every edit. Send it back as `expected_version`. */
+  version: number;
 }
 
 export interface PermissionDef {
@@ -66,6 +68,8 @@ export interface PositionDef {
   body_id: number | null;
   holders: Term[];
   past: Term[];
+  /** Goes up with every edit. Send it back as `expected_version`. */
+  version: number;
 }
 
 /** A board, council or committee: the people holding its seats vote on motions. */
@@ -85,6 +89,8 @@ export interface Body {
   parent_by_motion: boolean;
   /** Share of yes votes its regulation motions need (its own process). */
   reg_threshold_pct: number;
+  /** Goes up with every edit. Send it back as `expected_version`. */
+  version: number;
 }
 
 export type MotionKind = "general" | "appoint" | "remove" | "adopt" | "amend" | "repeal" | "move";
@@ -172,6 +178,8 @@ export interface Me {
   role_permissions: Permission[];
   teams: Membership[];
   positions: HeldPosition[];
+  /** Goes up with every edit. Send it back as `expected_version`. */
+  version: number;
 }
 
 export interface User {
@@ -184,6 +192,8 @@ export interface User {
   last_login_at: string | null;
   created_at: string;
   positions: HeldPosition[];
+  /** Goes up with every edit. Send it back as `expected_version`. */
+  version: number;
 }
 
 export interface Team {
@@ -194,6 +204,8 @@ export interface Team {
   color: string;
   followed_tags: string[];
   members: { user_id: number; role: "lead" | "member" }[];
+  /** Goes up with every edit. Send it back as `expected_version`. */
+  version: number;
 }
 
 export interface ChecklistItem {
@@ -240,6 +252,8 @@ export interface Entry {
   readings: Reading[];
   comment_count: number;
   can_edit: boolean;
+  /** Goes up with every edit. Send it back as `expected_version`. */
+  version: number;
 }
 
 export interface Comment {
@@ -288,6 +302,8 @@ export interface InfoType {
   description: string;
   fields: FieldDef[];
   entry_count: number;
+  /** Goes up with every edit. Send it back as `expected_version`. */
+  version: number;
 }
 
 export interface Meta {
@@ -546,6 +562,8 @@ export interface ProjectSettings {
   tokens: ProjectToken[];
   oidc_audience: string;
   ingest_url: string;
+  /** Goes up with every edit. Send it back as `expected_version`. */
+  version: number;
 }
 
 // Agent scoreboard (server/src/agents.rs, sent by AgentEvals)

@@ -72,13 +72,14 @@ async fn try_all(state: &AppState, app: &Router, cookie: &mut String, changes: &
         sql("DROP TRIGGER no_log");
         let (status, answer) = send(app, cookie, change).await;
         assert_eq!(status, 200, "{name}: {answer}");
-        let but_history = |mut rows: Vec<(String, Vec<Vec<Sql>>)>| {
-            rows.retain(|(table, _)| table != "activity");
+        // An export changes only the history, which is all it has to keep.
+        let looked_at = |mut rows: Vec<(String, Vec<Vec<Sql>>)>| {
+            rows.retain(|(table, _)| change.0 == "GET" || table != "activity");
             rows
         };
         assert_ne!(
-            but_history(all(state)),
-            but_history(before),
+            looked_at(all(state)),
+            looked_at(before),
             "{name} changes nothing"
         );
     }

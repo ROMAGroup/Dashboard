@@ -20,6 +20,7 @@ use crate::auth::CurrentUser;
 use crate::db::{Db, now, ts};
 use crate::error::{AppError, AppResult};
 use crate::routes::positions::ensure_can_seat;
+use crate::routes::{ensure_unchanged, version};
 
 /// Removals (and, later, regulations) need at least two thirds.
 pub const TWO_THIRDS: i64 = 67;
@@ -144,12 +145,13 @@ pub struct BodyOut {
     parent_by_motion: bool,
     /// Share of yes votes its regulation motions need.
     reg_threshold_pct: i64,
+    version: i64,
 }
 
 fn load_bodies(conn: &Connection) -> AppResult<Vec<BodyOut>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, kind, description, quorum_pct, threshold_pct, window_days, archived,
-                parent_id, reg_threshold_pct
+                parent_id, reg_threshold_pct, version
          FROM bodies ORDER BY archived, name COLLATE NOCASE",
     )?;
     let rows = stmt
@@ -167,6 +169,7 @@ fn load_bodies(conn: &Connection) -> AppResult<Vec<BodyOut>> {
                 parent_id: r.get(8)?,
                 parent_by_motion: false,
                 reg_threshold_pct: r.get(9)?,
+                version: r.get(10)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -205,6 +208,9 @@ pub struct BodyInput {
     parent_id: Option<i64>,
     #[serde(default = "two_thirds")]
     reg_threshold_pct: i64,
+    /// The `version` the editor started from.
+    #[serde(default)]
+    expected_version: Option<i64>,
 }
 
 fn two_thirds() -> i64 {
@@ -497,6 +503,7 @@ pub async fn update_body(
         .call(move |conn| {
             // A vote whose days have run out no longer holds anything still.
             settle(conn)?;
+            ensure_unchanged(conn, "bodies", "id", id, input.expected_version)?;
             let parent: Option<i64> = conn
                 .query_row("SELECT parent_id FROM bodies WHERE id = ?1", [id], |r| {
                     r.get(0)
@@ -552,7 +559,9 @@ pub async fn update_body(
                 ),
             )?;
             tx.commit()?;
-            Ok(Json(json!({ "ok": true })))
+            Ok(Json(
+                json!({ "ok": true, "version": version(conn, "bodies", "id", id)? }),
+            ))
         })
         .await
 }

@@ -69,6 +69,8 @@ pub struct Entry {
     pub created_at: String,
     pub updated_by_name: Option<String>,
     pub updated_at: String,
+    /// Goes up with every change to what people see.
+    pub version: i64,
     pub archived_at: Option<String>,
     pub readings: Vec<Reading>,
     pub comment_count: i64,
@@ -77,7 +79,7 @@ pub struct Entry {
 
 const SELECT: &str = "SELECT e.id, e.kind, e.title, e.body, e.date_start, e.date_end, e.all_day, e.status,
     e.progress, e.pinned, e.visibility, e.team_id, e.info_type_id, e.parent_id, e.data, e.source,
-    CASE WHEN e.google_version IS NOT NULL THEN e.google_event_id END, e.created_by, cu.name, e.created_at, uu.name, e.updated_at, e.archived_at
+    CASE WHEN e.google_version IS NOT NULL THEN e.google_event_id END, e.created_by, cu.name, e.created_at, uu.name, e.updated_at, e.archived_at, e.version
     FROM entries e LEFT JOIN users cu ON cu.id = e.created_by LEFT JOIN users uu ON uu.id = e.updated_by";
 
 /// How much of each text a list sends, and how much it sends in all.
@@ -120,6 +122,7 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         updated_by_name: r.get(20)?,
         updated_at: r.get(21)?,
         archived_at: r.get(22)?,
+        version: r.get(23)?,
         readings: vec![],
         comment_count: 0,
         can_edit: false,
@@ -556,7 +559,11 @@ pub struct EntryInput {
     pub data: Value,
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Optimistic concurrency: the `updated_at` the editor started from.
+    /// The `version` the editor started from: a save over a newer one is
+    /// refused.
+    #[serde(default)]
+    pub expected_version: Option<i64>,
+    /// The same by `updated_at`, for pages opened before there were versions.
     #[serde(default)]
     pub expected_updated_at: Option<String>,
 }
@@ -1034,8 +1041,12 @@ pub async fn update(
             if !old.can_edit {
                 return Err(AppError::Forbidden);
             }
-            if let Some(exp) = &input.expected_updated_at
-                && *exp != old.updated_at {
+            let stale = input.expected_version.is_some_and(|v| v != old.version)
+                || input
+                    .expected_updated_at
+                    .as_ref()
+                    .is_some_and(|t| *t != old.updated_at);
+            if stale {
                     return Err(AppError::Conflict(format!(
                         "{} changed this while you were editing. Reload to see their version.",
                         old.updated_by_name.clone().unwrap_or_else(|| "Someone".into())

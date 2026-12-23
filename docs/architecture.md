@@ -256,8 +256,14 @@ with `Watch::worker_failed`, never `let _ =`.
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row (`db.write`,
 or a transaction inside `db.call`; `tests/atomic.rs` tries every route). Edits send
-`expected_updated_at`; a stale edit gets 409 so two people can't silently
-overwrite each other. Archive hides; purge (admin) deletes and redacts the
+`expected_version`, the `version` the form was opened with; a stale edit gets
+409 so two people can't silently overwrite each other. Entries, teams, roles,
+people, info types, positions, bodies and projects have one, and triggers
+raise it, so a change by any other way in counts too. A new column people can
+edit goes in its table's trigger. A request without it is saved as it is, for
+scripts; `expected_updated_at` still works for tabs opened before, and a
+trigger keeps an entry's `updated_at` from ever repeating or going back.
+Archive hides; purge (admin) deletes and redacts the
 title in history. Sign-ins, wrong passwords (one row per account every five
 minutes, `access_log.rs`), full exports, feed links and signing out everywhere
 are `access.*` rows, marked `admin`; `/api/activity` leaves them out unless

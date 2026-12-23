@@ -39,6 +39,7 @@ use crate::crypto;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
 use crate::model::Visibility;
+use crate::routes::{ensure_unchanged, version};
 
 // ---------- rate limiting ----------
 
@@ -1316,6 +1317,9 @@ pub struct ProjectInput {
     policy: Option<Value>,
     #[serde(default)]
     archived: Option<bool>,
+    /// The `version` the editor started from.
+    #[serde(default)]
+    expected_version: Option<i64>,
 }
 
 struct CleanProject {
@@ -1453,6 +1457,7 @@ pub async fn update(
         .call(move |conn| {
             let p = store::project_by_slug(conn, &slug)?.ok_or(AppError::NotFound)?;
             let c = clean_project(conn, &input)?;
+            ensure_unchanged(conn, "projects", "id", p.id, input.expected_version)?;
             let repo_changed = !c.repo.eq_ignore_ascii_case(&p.repo);
             let tx = conn.transaction()?;
             tx.execute(
@@ -1477,7 +1482,7 @@ pub async fn update(
             }
             activity::log(&tx, Some(user.id), Act::admin("project.updated", &c.name, changes.join(", ")))?;
             tx.commit()?;
-            Ok(Json(json!({ "ok": true })))
+            Ok(Json(json!({ "ok": true, "version": version(conn, "projects", "id", p.id)? })))
         })
         .await
 }
@@ -1543,6 +1548,7 @@ pub async fn settings(
             Ok(Json(json!({
                 "project": project_json(&st, &p),
                 "description": p.description,
+                "version": version(conn, "projects", "id", p.id)?,
                 "repo_verified": p.repo_id.is_some(),
                 "policy": raw,
                 "effective_policy": p.policy,

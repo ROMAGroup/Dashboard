@@ -7,7 +7,7 @@ import { timeAgo } from "../lib/dates";
 import { canPassOn, membershipsPassable, seatsPassable } from "../lib/grants";
 import { readTheme, saveTheme, type ThemePref } from "../lib/theme";
 import { isStandalone, platform, useInstallPrompt } from "../lib/pwa";
-import type { DbLane, FieldDef, FieldType, GoogleStatus, InfoType, Permission, PermissionDef, PositionDef, RoleDef, ServerCounts, User } from "../types";
+import type { DbLane, FieldDef, FieldType, GoogleStatus, InfoType, Me, Permission, PermissionDef, PositionDef, RoleDef, ServerCounts, User } from "../types";
 import { Segmented } from "../components/inputs";
 import { PageHeader, Section } from "../components/Page";
 import { PermissionPicker } from "../components/PermissionPicker";
@@ -112,8 +112,18 @@ async function copy(text: string) {
   }
 }
 
+/** The version the profile form may save over: a new role is no clash with it. */
+export function profileVersion(opened: Me, now: Me): number {
+  return opened.name === now.name && opened.title === now.title ? now.version : opened.version;
+}
+
 function Account() {
   const { me } = useApp();
+  const [opened, setOpened] = useState(me);
+  // After a save, compare with what the server made of it.
+  useEffect(() => {
+    if (me.version === opened.version) setOpened(me);
+  }, [me, opened.version]);
   const [name, setName] = useState(me.name);
   const [title, setTitle] = useState(me.title);
   const [theme, setTheme] = useState<ThemePref>(readTheme);
@@ -130,7 +140,12 @@ function Account() {
           className="stack"
           onSubmit={(e) => {
             e.preventDefault();
-            profile.run(() => api.put("/me", { name, title })).then((r) => r && toast("Profile saved"));
+            const mine = { name: name.trim(), title: title.trim() };
+            profile.run(() => api.put<{ version: number }>("/me", { ...mine, expected_version: profileVersion(opened, me) })).then((r) => {
+              if (!r) return;
+              toast("Profile saved");
+              setOpened({ ...me, ...mine, version: r.version });
+            });
           }}
         >
           <div className="row-2">
@@ -379,7 +394,8 @@ function People() {
     }
   };
 
-  const update = (u: User, patch: Partial<User>) => m.run(() => api.put(`/users/${u.id}`, { name: u.name, title: u.title, role: u.role, disabled: u.disabled, ...patch }));
+  const update = (u: User, patch: Partial<User>) =>
+    m.run(() => api.put(`/users/${u.id}`, { name: u.name, title: u.title, role: u.role, disabled: u.disabled, expected_version: u.version, ...patch }), true);
 
   return (
     <>
@@ -568,10 +584,11 @@ function InfoTypeForm({ type, onDone }: { type?: InfoType; onDone: () => void })
   const [description, setDescription] = useState(type?.description ?? "");
   const [fields, setFields] = useState<FieldDef[]>(type?.fields ?? [{ key: "", label: "", type: "text", options: [], required: false }]);
   const m = useMutation();
+  const [version] = useState(type?.version);
   const setField = (i: number, patch: Partial<FieldDef>) => setFields((fs) => fs.map((f, j) => (j === i ? { ...f, ...patch } : f)));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const body = { name, description, fields: fields.filter((f) => f.label.trim()) };
+    const body = { name, description, fields: fields.filter((f) => f.label.trim()), expected_version: version };
     const r = await m.run(() => (type ? api.put(`/info-types/${type.id}`, body) : api.post("/info-types", body)));
     if (r) {
       toast("Info type saved");
@@ -706,10 +723,11 @@ function RoleForm({ role, perms, onDone }: { role?: RoleDef; perms: PermissionDe
   const [name, setName] = useState(role?.name ?? "");
   const [description, setDescription] = useState(role?.description ?? "");
   const [chosen, setChosen] = useState<Permission[]>(role?.permissions ?? (["entries.create", "comments.add"] as const).filter((p) => canPassOn(me, p)));
+  const [version] = useState(role?.version);
   const m = useMutation();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const body = { name, description, permissions: chosen };
+    const body = { name, description, permissions: chosen, expected_version: version };
     const r = await m.run(() => (role ? api.put(`/roles/${role.key}`, body) : api.post("/roles", body)));
     if (r) {
       toast(role ? "Role saved" : "Role created");

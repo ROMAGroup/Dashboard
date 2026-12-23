@@ -15,9 +15,11 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::routing::{delete, get, post, put};
+use rusqlite::{Connection, ToSql};
 use serde_json::{Value, json};
 
 use crate::AppState;
+use crate::error::{AppError, AppResult};
 
 pub fn api() -> Router<AppState> {
     Router::new()
@@ -122,6 +124,34 @@ pub fn api() -> Router<AppState> {
         // Agent scoreboard (read only; AgentEvals sends it to /v1)
         .merge(crate::agents::api())
         .merge(crate::sourcecontrol::api())
+}
+
+/// Refuses to save over a change the editor hasn't seen. `expected` is the
+/// `version` their copy came with; without one, the last save wins.
+pub(crate) fn ensure_unchanged(
+    conn: &Connection,
+    table: &'static str,
+    key: &'static str,
+    id: impl ToSql,
+    expected: Option<i64>,
+) -> AppResult<()> {
+    match expected {
+        Some(v) if v != version(conn, table, key, id)? => Err(AppError::Conflict(
+            "Someone changed this while you were editing. Reload to see their version.".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The version after a save, for whoever keeps the form open.
+pub(crate) fn version(
+    conn: &Connection,
+    table: &'static str,
+    key: &'static str,
+    id: impl ToSql,
+) -> AppResult<i64> {
+    let sql = format!("SELECT version FROM {table} WHERE {key} = ?1");
+    Ok(conn.query_row(&sql, [id], |r| r.get(0))?)
 }
 
 async fn meta(State(state): State<AppState>) -> Json<Value> {

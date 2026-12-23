@@ -18,7 +18,7 @@ use crate::crypto;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
 use crate::passwords::Who;
-use crate::routes::users;
+use crate::routes::{ensure_unchanged, users, version};
 
 pub fn normalize_email(email: &str) -> AppResult<String> {
     let e = email.trim().to_lowercase();
@@ -206,6 +206,9 @@ pub struct UpdateMe {
     name: String,
     #[serde(default)]
     title: String,
+    /// The `version` the editor started from.
+    #[serde(default)]
+    expected_version: Option<i64>,
 }
 
 pub async fn update_me(
@@ -218,14 +221,16 @@ pub async fn update_me(
     state
         .db
         .call(move |conn| {
+            ensure_unchanged(conn, "users", "id", user.id, input.expected_version)?;
             conn.execute(
                 "UPDATE users SET name = ?1, title = ?2 WHERE id = ?3",
                 params![name, title, user.id],
             )?;
-            Ok(())
+            Ok(Json(
+                json!({ "ok": true, "version": version(conn, "users", "id", user.id)? }),
+            ))
         })
-        .await?;
-    Ok(Json(json!({ "ok": true })))
+        .await
 }
 
 #[derive(Deserialize)]
