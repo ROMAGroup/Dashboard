@@ -34,11 +34,20 @@ struct Calendar {
     refuse_deletes: bool,
     /// The event is kept, and the answer lost.
     lose_answer: bool,
+    /// The account can't see the calendar: for so many more requests.
+    hidden: usize,
 }
 
 type Google = Arc<Mutex<Calendar>>;
 
 impl Calendar {
+    /// Whether this request finds no calendar.
+    fn is_hidden(&mut self) -> bool {
+        let hidden = self.hidden > 0;
+        self.hidden = self.hidden.saturating_sub(1);
+        hidden
+    }
+
     fn keep(&mut self, id: &str, event: &Value) -> Response {
         let title = event["summary"].as_str().unwrap().to_string();
         self.tried.push(title.clone());
@@ -65,17 +74,28 @@ async fn google() -> (String, Google) {
     let google = Google::default();
     let new = async |State(g): State<Google>, Json(e): Json<Value>| {
         let mut g = g.lock().unwrap();
+        if g.is_hidden() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         let id = e["id"].as_str().unwrap().to_string();
         if g.events.contains_key(&id) || g.deleted.contains(&id) {
             return StatusCode::CONFLICT.into_response();
         }
         g.keep(&id, &e)
     };
-    let list = async || Json(json!({ "items": [], "nextSyncToken": "s" }));
+    let list = async |State(g): State<Google>| {
+        if g.lock().unwrap().is_hidden() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        Json(json!({ "items": [], "nextSyncToken": "s" })).into_response()
+    };
     let change = async |State(g): State<Google>,
                         Path((_, id)): Path<(String, String)>,
                         Json(e): Json<Value>| {
         let mut g = g.lock().unwrap();
+        if g.is_hidden() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         if g.deleted.contains(&id) {
             if e["status"] != "confirmed" {
                 return Json(json!({ "id": id, "status": "cancelled" })).into_response();
@@ -88,6 +108,9 @@ async fn google() -> (String, Google) {
     };
     let delete = async |State(g): State<Google>, Path((_, id)): Path<(String, String)>| {
         let mut g = g.lock().unwrap();
+        if g.is_hidden() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         if g.refuse_deletes {
             g.tried.push(id);
             let error = json!({ "error": { "errors": [{ "reason": g.reason }] } });
@@ -154,7 +177,13 @@ impl Studio {
             "email": "avery@studio.example", "password": "a long enough password" }),
         )
         .await;
-        let link = s.ok("POST", "/api/google/connect", json!({})).await;
+        s.connect().await;
+        s.google.lock().unwrap().tokens = 0;
+        s
+    }
+
+    async fn connect(&mut self) {
+        let link = self.ok("POST", "/api/google/connect", json!({})).await;
         let state = link["url"]
             .as_str()
             .unwrap()
@@ -162,9 +191,7 @@ impl Studio {
             .nth(1)
             .unwrap();
         let back = format!("/api/google/callback?code=x&state={state}");
-        assert_eq!(s.send("GET", &back, json!({})).await.0, 303);
-        s.google.lock().unwrap().tokens = 0;
-        s
+        assert_eq!(self.send("GET", &back, json!({})).await.0, 303);
     }
 
     async fn send(&mut self, method: &str, path: &str, body: Value) -> (u16, Value) {
@@ -610,4 +637,89 @@ async fn a_scheduled_sync_waits_as_long_as_google_asks_up_to_a_day() {
     assert!(due(&s).await);
     s.ok("DELETE", "/api/google", json!({})).await;
     assert!(!due(&s).await, "nothing is connected");
+}
+
+/// "Not found" is Google's answer for an event that is gone and for a whole
+/// calendar out of sight. Whenever it comes back, also between two requests,
+/// each entry ends as one event, and a private one as none.
+#[tokio::test]
+async fn a_calendar_out_of_sight_for_a_while_keeps_its_events() {
+    for requests in [1, 2, 3, 1000] {
+        let mut s = Studio::new().await;
+        let mut plan = s.event("Plan").await;
+        let secret = s.event("Secret").await;
+        let kept = s.event("Kept").await;
+        s.sync().await;
+        assert_eq!(s.calendar(), ["Kept", "Plan", "Secret"]);
+        let ids = |s: &Studio| {
+            let g = s.google.lock().unwrap();
+            let mut ids: Vec<_> = g.events.keys().cloned().collect();
+            ids.sort();
+            ids
+        };
+        let before = ids(&s);
+        let path = |e: &Value| format!("/api/entries/{}", e["id"]);
+        plan["title"] = json!("New plan");
+        s.ok("PUT", &path(&plan), plan.clone()).await;
+        s.ok("DELETE", &path(&secret), json!({})).await;
+        s.google.lock().unwrap().hidden = requests;
+        let (status, said) = s.send("POST", "/api/google/sync", json!({})).await;
+        if requests == 1000 {
+            assert_eq!(status, 503);
+            assert!(said.to_string().contains("this calendar"), "{said}");
+            // Nothing was given up while nothing could be seen.
+            assert_eq!(s.calendar(), ["Kept", "Plan", "Secret"]);
+            assert!(s.stuck().await.is_empty());
+            assert_eq!(ids(&s), before);
+        }
+        s.google.lock().unwrap().hidden = 0;
+        s.sync().await;
+        if requests < 1000 {
+            s.sync().await; // clears up what the change in between left
+        }
+        assert_eq!(s.calendar(), ["Kept", "New plan"], "after {requests}");
+        if requests == 1000 {
+            let same = ids(&s).iter().all(|id| before.contains(id));
+            assert!(same, "changed in place, not made again");
+        }
+        // And all of them can still be taken out, also when that is the
+        // first thing the calendar isn't there for.
+        s.ok("DELETE", &path(&plan), json!({})).await;
+        s.ok("DELETE", &path(&kept), json!({})).await;
+        s.google.lock().unwrap().hidden = requests.min(2);
+        s.send("POST", "/api/google/sync", json!({})).await;
+        s.google.lock().unwrap().hidden = 0;
+        s.sync().await;
+        assert_eq!(s.calendar(), Vec::<String>::new(), "after {requests}");
+    }
+}
+
+/// Another calendar or a new sign-in is what the wait was for.
+#[tokio::test]
+async fn a_repaired_connection_does_not_wait_for_the_old_failures() {
+    let mut s = Studio::new().await;
+    let due = async |s: &Studio| dashboard_server::google::is_due(&s.state).await.unwrap();
+    let fail = async |s: &mut Studio| {
+        s.google.lock().unwrap().hidden = 1000;
+        for _ in 0..5 {
+            assert_eq!(s.send("POST", "/api/google/sync", json!({})).await.0, 503);
+        }
+        assert!(s.wait().await > 60);
+        assert!(!due(s).await);
+        s.google.lock().unwrap().hidden = 0;
+    };
+    let choose = |id: &str| json!({ "calendar_id": id });
+    fail(&mut s).await;
+    s.ok("PUT", "/api/google", choose("primary")).await;
+    assert!(!due(&s).await, "nothing was changed");
+    s.ok("PUT", "/api/google", choose("right@studio.example"))
+        .await;
+    assert!(due(&s).await, "another calendar");
+    fail(&mut s).await;
+    s.connect().await;
+    assert!(due(&s).await, "signed in again");
+    // And the count begins again too.
+    s.google.lock().unwrap().hidden = 1000;
+    s.send("POST", "/api/google/sync", json!({})).await;
+    assert!(s.wait().await <= 90);
 }

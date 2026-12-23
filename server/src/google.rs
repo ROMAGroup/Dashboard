@@ -161,7 +161,8 @@ pub async fn settings(
         .db
         .write(move |conn| {
             let n = conn.execute(
-                "UPDATE google_sync SET calendar_id = ?1, sync_token = NULL WHERE id = 1 AND calendar_id != ?1",
+                "UPDATE google_sync SET calendar_id = ?1, sync_token = NULL, failures = 0, next_try_at = NULL
+                 WHERE id = 1 AND calendar_id != ?1",
                 [&cal],
             )?;
             if n > 0 {
@@ -350,7 +351,8 @@ async fn finish_connect(state: &AppState, q: CallbackQuery) -> AppResult<()> {
                  ON CONFLICT(id) DO UPDATE SET refresh_token = excluded.refresh_token,
                     sync_token = CASE WHEN ?6 THEN sync_token END,
                     account_email = excluded.account_email,
-                    connected_by = excluded.connected_by, connected_at = excluded.connected_at, last_error = NULL",
+                    connected_by = excluded.connected_by, connected_at = excluded.connected_at, last_error = NULL,
+                    failures = 0, next_try_at = NULL",
                 params![email, encrypted, user_id, now(), calendar, same_account],
             )?;
             activity::log(&tx, Some(user_id), Act::admin("google.connected", "Google Calendar", format!("Connected {email}")))?;
@@ -726,6 +728,26 @@ fn no_calendar() -> AppError {
     AppError::Unavailable("Google doesn't show this calendar to the connected account.".into())
 }
 
+/// Google says "not found" for an event that is gone, and for every event of
+/// a calendar this account can't see just now. `Ok` if it does see it.
+async fn sees_calendar(state: &AppState, events_url: &str, token: &str) -> Result<(), Fail> {
+    let res = state
+        .http
+        .get(events_url)
+        .query(&[("maxResults", "1")])
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(queue::unanswered)?;
+    if res.status().is_success() {
+        return Ok(());
+    }
+    Err(match queue::refused("a look at the calendar", res).await {
+        Fail::Wrong(_) => Fail::Stop(no_calendar(), None),
+        other => other,
+    })
+}
+
 /// Deletes one event. One that is already gone counts as deleted.
 async fn delete_event(
     state: &AppState,
@@ -733,33 +755,22 @@ async fn delete_event(
     token: &str,
     gid: &str,
 ) -> Result<(), Fail> {
-    let res = state
-        .http
-        .delete(format!("{events_url}/{}", enc(gid)))
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(queue::unanswered)?;
-    let status = res.status();
-    if status.is_success() || status.as_u16() == 410 {
-        return Ok(());
-    }
-    if status.as_u16() == 404 {
-        // The event is gone, or this account can't see the calendar at all.
-        let calendar = state
-            .http
-            .get(events_url)
-            .query(&[("maxResults", "1")])
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(queue::unanswered)?;
-        if calendar.status().is_success() {
-            return Ok(());
+    let delete = async || {
+        let url = format!("{events_url}/{}", enc(gid));
+        let req = state.http.delete(url).bearer_auth(token);
+        let res = req.send().await.map_err(queue::unanswered)?;
+        match res.status().as_u16() {
+            200..=299 | 410 => Ok(true),
+            404 => Ok(false),
+            _ => Err(queue::refused("a delete", res).await),
         }
-        return Err(Fail::Stop(no_calendar(), None));
+    };
+    if !delete().await? {
+        sees_calendar(state, events_url, token).await?;
+        // Once more: the calendar may have come back between the two.
+        delete().await?;
     }
-    Err(queue::refused("a delete", res).await)
+    Ok(())
 }
 
 /// An id for a new event, in the letters Google allows. We choose it and
@@ -772,7 +783,9 @@ fn new_event_id() -> String {
 }
 
 /// Notes which event an entry is about to become. `false` when the entry
-/// has gone or changed hands since it was read.
+/// has gone or changed hands since it was read. The event it was before is
+/// removed with the next sync, should it still be there after all: nothing
+/// else would know of it any more.
 async fn claim_event(state: &AppState, row: &PushRow, gid: &str) -> AppResult<bool> {
     let (id, created, old, gid) = (
         row.id,
@@ -783,11 +796,19 @@ async fn claim_event(state: &AppState, row: &PushRow, gid: &str) -> AppResult<bo
     state
         .db
         .call(move |conn| {
-            let n = conn.execute(
+            let tx = conn.transaction()?;
+            let n = tx.execute(
                 "UPDATE entries SET google_event_id = ?1, google_version = NULL
                  WHERE id = ?2 AND created_at = ?3 AND google_event_id IS ?4",
                 params![gid, id, created, old],
             )?;
+            if n > 0 {
+                tx.execute(
+                    "INSERT OR IGNORE INTO google_removals (event_id) SELECT ?1 WHERE ?1 IS NOT NULL",
+                    [old],
+                )?;
+            }
+            tx.commit()?;
             Ok(n > 0)
         })
         .await
@@ -828,11 +849,12 @@ async fn push(
             _ => Err(queue::refused("an update", res).await),
         }
     };
-    if let Some(gid) = &row.google_event_id
-        && patch(gid, &body).await?
-    {
-        summary.pushed += 1;
-        return Ok(Some(gid.clone()));
+    if let Some(gid) = &row.google_event_id {
+        if patch(gid, &body).await? {
+            summary.pushed += 1;
+            return Ok(Some(gid.clone()));
+        }
+        sees_calendar(state, events_url, token).await?;
     }
     // New, or deleted in Google. A deleted event's id can't be used again.
     let gid = new_event_id();
