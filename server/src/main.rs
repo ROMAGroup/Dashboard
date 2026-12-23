@@ -150,6 +150,9 @@ async fn run(config: Config) {
             }
         }
     });
+    let answered = serve::Stopping::default();
+    let access = dashboard_server::access_log::background(state.clone(), answered.clone());
+    let access = tokio::spawn(access);
     let google = tokio::spawn(dashboard_server::google::background(state.clone()));
 
     let app = router(state.clone());
@@ -171,8 +174,9 @@ async fn run(config: Config) {
     if !serve::run(listener, app, limits, state.stopping.clone()).await {
         tracing::warn!("some requests didn't finish in time and were cut off");
     }
+    answered.start();
     let workers = async {
-        let _ = tokio::join!(housekeeping, google, state.google.finish());
+        let _ = tokio::join!(housekeeping, google, access, state.google.finish());
     };
     if tokio::time::timeout(std::time::Duration::from_secs(10), workers)
         .await

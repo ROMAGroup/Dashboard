@@ -38,11 +38,34 @@ pub struct ActivityRow {
     detail: String,
 }
 
+/// Sign-ins, exports and the like (`access.*`) come only when asked for, and
+/// then alone. There are many, and they would bury what people did.
+#[derive(Deserialize, Default)]
+pub struct AccessQuery {
+    #[serde(default)]
+    pub access: bool,
+}
+
 pub fn query(
     conn: &Connection,
     user: &CurrentUser,
     q: &ActivityQuery,
 ) -> AppResult<Vec<ActivityRow>> {
+    query_where(conn, user, q, None)
+}
+
+fn query_where(
+    conn: &Connection,
+    user: &CurrentUser,
+    q: &ActivityQuery,
+    access: Option<bool>,
+) -> AppResult<Vec<ActivityRow>> {
+    let access_only = access == Some(true);
+    let only = match access {
+        None => "1=1",
+        Some(true) => "a.action LIKE 'access.%'",
+        Some(false) => "a.action NOT LIKE 'access.%'",
+    };
     // Rows the user may see as they were when written. `admin` rows (account,
     // invite, settings and project changes) are for people who manage people
     // only: seeing every team's entries does not include them.
@@ -58,7 +81,7 @@ pub fn query(
     };
     // Every filter but the team lens, on `a`.
     let mut filters = format!(
-        "{snapshot}
+        "{snapshot} AND {only}
            AND (a.entry_id IS NULL
                 OR NOT EXISTS (SELECT 1 FROM entries x WHERE x.id = a.entry_id)
                 OR a.entry_id IN (SELECT e.id FROM entries e WHERE {}))",
@@ -79,7 +102,11 @@ pub fn query(
         } else {
             ""
         };
-        filters.push_str(&format!(" AND {plus}a.actor_id = ?{}", args.len()));
+        filters.push_str(&if access_only {
+            format!(" AND (a.actor_id = ?{0} OR a.about_id = ?{0})", args.len())
+        } else {
+            format!(" AND {plus}a.actor_id = ?{}", args.len())
+        });
     }
     if let Some(b) = q.before {
         args.push(SqlValue::Integer(b));
@@ -147,9 +174,10 @@ pub async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
     Query(q): Query<ActivityQuery>,
+    Query(which): Query<AccessQuery>,
 ) -> AppResult<Json<Vec<ActivityRow>>> {
     state
         .db
-        .read(move |conn| Ok(Json(query(conn, &user, &q)?)))
+        .read(move |conn| Ok(Json(query_where(conn, &user, &q, Some(which.access))?)))
         .await
 }

@@ -258,9 +258,14 @@ Each write runs in one SQLite transaction with its `activity` row (`db.write`,
 or a transaction inside `db.call`; `tests/atomic.rs` tries every route). Edits send
 `expected_updated_at`; a stale edit gets 409 so two people can't silently
 overwrite each other. Archive hides; purge (admin) deletes and redacts the
-title in history. History rows marked `admin` (accounts, invites, settings,
-projects) show only to people with "manage people and roles"; seeing every
-team's entries does not include them.
+title in history. Sign-ins, wrong passwords (one row per account every five
+minutes, `access_log.rs`), full exports, feed links and signing out everywhere
+are `access.*` rows, marked `admin`; `/api/activity` leaves them out unless
+asked (`access=true`). They hold no address, token or anything typed. A wrong
+password has no actor: `about_id` says whose account it was for, and filtering
+by that person finds it. History rows marked `admin` (accounts, invites,
+settings, projects) show only to people with "manage people and roles"; seeing
+every team's entries does not include them.
 
 ## Frontend
 - `api.ts`: fetch wrapper (adds the CSRF header), a small shared query cache,

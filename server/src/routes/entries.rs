@@ -1259,6 +1259,26 @@ fn fmt_num(v: f64) -> String {
     }
 }
 
+/// A reading or a comment that is gone, on the entry it was on.
+fn log_removal(
+    conn: &Connection,
+    user: &CurrentUser,
+    entry: &Entry,
+    action: &str,
+    detail: String,
+) -> AppResult<()> {
+    let row = Act {
+        action,
+        entry_id: Some(entry.id),
+        entry_kind: Some(&entry.kind),
+        entry_title: &entry.title,
+        visibility: entry.visibility.as_str(),
+        team_id: entry.team_id,
+        detail,
+    };
+    activity::log(conn, Some(user.id), row)
+}
+
 pub async fn delete_reading(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -1266,17 +1286,24 @@ pub async fn delete_reading(
 ) -> AppResult<Json<Value>> {
     state
         .db
-        .call(move |conn| {
-            let (entry_id, by): (i64, Option<i64>) = conn.query_row(
-                "SELECT entry_id, created_by FROM readings WHERE id = ?1",
+        .write(move |conn| {
+            let (entry_id, by, value): (i64, Option<i64>, f64) = conn.query_row(
+                "SELECT entry_id, created_by, value FROM readings WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-            load_entry(conn, &user, entry_id)?;
+            let entry = load_entry(conn, &user, entry_id)?;
             if !(user.can("entries.delete") || by == Some(user.id)) {
                 return Err(AppError::Forbidden);
             }
             conn.execute("DELETE FROM readings WHERE id = ?1", [id])?;
+            log_removal(
+                conn,
+                &user,
+                &entry,
+                "entry.reading_removed",
+                value.to_string(),
+            )?;
             Ok(Json(json!({ "ok": true })))
         })
         .await
@@ -1331,17 +1358,19 @@ pub async fn delete_comment(
 ) -> AppResult<Json<Value>> {
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let (entry_id, by): (i64, Option<i64>) = conn.query_row(
                 "SELECT entry_id, user_id FROM comments WHERE id = ?1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            load_entry(conn, &user, entry_id)?;
+            let entry = load_entry(conn, &user, entry_id)?;
             if !(user.can("entries.delete") || by == Some(user.id)) {
                 return Err(AppError::Forbidden);
             }
             conn.execute("DELETE FROM comments WHERE id = ?1", [id])?;
+            // Not what it said: it was removed for a reason.
+            log_removal(conn, &user, &entry, "entry.comment_removed", String::new())?;
             Ok(Json(json!({ "ok": true })))
         })
         .await

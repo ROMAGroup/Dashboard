@@ -12,6 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::AppState;
+use crate::activity::{self, Act};
 use crate::auth::{CurrentUser, load_user, visitor_network};
 use crate::crypto;
 use crate::db::now;
@@ -48,12 +49,13 @@ pub async fn rotate_feed(
     let hash = crypto::hash_token(&token);
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             conn.execute(
                 "UPDATE users SET calendar_token_hash = ?1 WHERE id = ?2",
                 params![hash, user.id],
             )?;
-            Ok(())
+            let row = Act::admin("access.feed_made", &user.name, String::new());
+            activity::log(conn, Some(user.id), row)
         })
         .await?;
     Ok(Json(
@@ -67,11 +69,15 @@ pub async fn delete_feed(
 ) -> AppResult<Json<Value>> {
     state
         .db
-        .call(move |conn| {
-            conn.execute(
-                "UPDATE users SET calendar_token_hash = NULL WHERE id = ?1",
+        .write(move |conn| {
+            let had_one = conn.execute(
+                "UPDATE users SET calendar_token_hash = NULL WHERE id = ?1 AND calendar_token_hash IS NOT NULL",
                 [user.id],
             )?;
+            if had_one > 0 {
+                let row = Act::admin("access.feed_ended", &user.name, String::new());
+                activity::log(conn, Some(user.id), row)?;
+            }
             Ok(Json(json!({ "enabled": false })))
         })
         .await

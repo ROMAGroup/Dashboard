@@ -324,6 +324,7 @@ fn shipped_migrations_never_change() {
             "3d2cb24040dee0fc",
             "a454224f286955cf",
             "1e0763fb217f34b2",
+            "c2d7684f5a551d51",
         ]
     );
 }
