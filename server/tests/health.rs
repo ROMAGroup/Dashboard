@@ -640,15 +640,20 @@ struct FakeGithub {
     jwks_url: String,
 }
 
-async fn fake_github() -> FakeGithub {
-    let mut rng = rand::rng();
-    let private = rsa::PrivateKey::new(&mut rng, 2048).unwrap();
+/// A key pair, and the page GitHub would publish it on.
+fn key_page(kid: &str) -> (rsa::PrivateKey, Value) {
+    let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
     let public = private.to_public_key();
-    let jwks = json!({ "keys": [{
-        "kty": "RSA", "kid": "test-key", "alg": "RS256", "use": "sig",
+    let page = json!({ "keys": [{
+        "kty": "RSA", "kid": kid, "alg": "RS256", "use": "sig",
         "n": URL_SAFE_NO_PAD.encode(public.n().to_be_bytes_trimmed_vartime()),
         "e": URL_SAFE_NO_PAD.encode(public.e().to_be_bytes_trimmed_vartime()),
     }]});
+    (private, page)
+}
+
+async fn fake_github() -> FakeGithub {
+    let (private, jwks) = key_page("test-key");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = Router::new().route(
@@ -1145,9 +1150,11 @@ async fn a_teams_project_is_missing_for_everyone_else() {
 async fn made_up_key_names_dont_make_us_fetch_keys_again() {
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = asked.clone();
+    let page = key_page("another").1;
     let keys = axum::routing::get(move || {
         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        async { axum::Json(json!({ "keys": [] })) }
+        let page = page.clone();
+        async { axum::Json(page) }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut cfg = Config::for_tests();
@@ -1413,4 +1420,208 @@ async fn a_neighbours_refused_uploads_are_its_own() {
         assert_eq!(upload(path, next, "made-up").await, 401, "{path}");
     }
     assert_eq!(upload("/v1/ingest", next, &token).await, 201);
+}
+
+// ---------- what reports may cost ----------
+
+/// A report is only read once its token is known to be good: the refusal is
+/// about the token, not about what it came with.
+#[tokio::test]
+async fn a_strangers_report_is_not_even_read() {
+    let gh = fake_github().await;
+    let mut cfg = Config::for_tests();
+    cfg.health.oidc_jwks_url = gh.jwks_url.clone();
+    let app = router(AppState::new(cfg).unwrap());
+    let mut expired = claims("j", &sha('a'), "1");
+    expired["exp"] = json!(1_700_000_000);
+    for token in ["nope", "rdt_made_up", &sign(&gh, &expired)] {
+        let auth = format!("Bearer {token}");
+        for path in ["/v1/ingest", "/v1/sourcecontrol"] {
+            let r = send(
+                &app,
+                "POST",
+                path,
+                &[("authorization", &auth)],
+                Some("{ not a report".into()),
+            )
+            .await;
+            assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{path}: {}", r.text);
+        }
+    }
+}
+
+/// CI can't help it when GitHub's keys can't be had. It is told to come back,
+/// isn't locked out for it, and GitHub isn't asked again each time.
+#[tokio::test]
+async fn when_githubs_keys_are_missing_nobody_is_blamed() {
+    let unusable = json!({ "keys": [{ "kty": "EC", "kid": "test-key" }] });
+    for (status, page) in [
+        (500, "".to_string()),
+        (200, "<html>".into()),
+        (200, json!({ "keys": [] }).to_string()),
+        (200, unusable.to_string()),
+    ] {
+        without_githubs_keys(StatusCode::from_u16(status).unwrap(), page).await;
+    }
+}
+
+async fn without_githubs_keys(status: StatusCode, page: String) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let keys = axum::routing::get(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        let page = page.clone();
+        async move { (status, page) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = Config::for_tests();
+    cfg.health.oidc_jwks_url = format!("http://{}/jwks", listener.local_addr().unwrap());
+    cfg.health.agent_scores_repo = Some("ROMAGroup/AgentEvals".into());
+    let jwks = Router::new().route("/jwks", keys);
+    tokio::spawn(async move { axum::serve(listener, jwks).await.unwrap() });
+    let app = router(AppState::new(cfg).unwrap());
+    let cookie = admin(&app).await;
+    let project = setup_project(&app, &cookie, "engine", "public").await;
+    let gh = fake_github().await;
+    let token = format!("Bearer {}", sign(&gh, &claims("j", &sha('a'), "1")));
+    for i in 0..40 {
+        // The scoreboard takes 30 uploads in ten minutes from one place.
+        let path = if i % 3 == 0 {
+            "/v1/agent-scores"
+        } else {
+            "/v1/ingest"
+        };
+        let body = Some(gh_report(&sha('a'), "1", 0).to_string());
+        let r = send(&app, "POST", path, &[("authorization", &token)], body).await;
+        assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{i} {}", r.text);
+        assert_eq!(r.headers["retry-after"], "60");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    let at = "2026-11-01T10:00:00Z";
+    let r = ingest(&app, &project, &report("engine", &sha('b'), "2", 0, at)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+}
+
+#[tokio::test]
+async fn many_uploads_at_once_fetch_githubs_keys_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let page = key_page("another").1;
+    let keys = axum::routing::get(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        let page = page.clone();
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            axum::Json(page)
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = Config::for_tests();
+    cfg.health.oidc_jwks_url = format!("http://{}/jwks", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/jwks", keys))
+            .await
+            .unwrap()
+    });
+    let app = router(AppState::new(cfg).unwrap());
+    let token = sign(&fake_github().await, &claims("j", &sha('a'), "1"));
+    let all: Vec<_> = (0..20)
+        .map(|_| {
+            let (app, token) = (app.clone(), token.clone());
+            tokio::spawn(async move { ingest(&app, &token, &json!({})).await.status })
+        })
+        .collect();
+    for one in all {
+        assert_eq!(one.await.unwrap(), StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_project_can_add_only_so_much_a_day() {
+    let mut cfg = Config::for_tests();
+    cfg.health.daily_bytes = Some(1500);
+    let state = AppState::new(cfg).unwrap();
+    let app = router(state.clone());
+    let cookie = admin(&app).await;
+    let engine = setup_project(&app, &cookie, "engine", "public").await;
+    let other = setup_project(&app, &cookie, "other", "public").await;
+    let at = "2026-11-01T10:00:00Z";
+    let rep = |project: &str, run: &str| report(project, &sha('a'), run, 0, at);
+    let mut sent = 0;
+    let refused = loop {
+        let r = ingest(&app, &engine, &rep("engine", &format!("{sent}"))).await;
+        if r.status != StatusCode::CREATED {
+            break r;
+        }
+        sent += 1;
+        assert!(sent < 10, "no end to it");
+    };
+    assert!(sent >= 2, "{sent}");
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(refused.text.contains("HEALTH_DAILY_MB"), "{}", refused.text);
+    // Sending one again adds nothing, and others have their own.
+    let r = ingest(&app, &engine, &rep("engine", "0")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = ingest(&app, &other, &rep("other", "0")).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    // Tomorrow.
+    let yesterday = "UPDATE report_usage SET day = '2000-01-01'";
+    state.db.with(|c| Ok(c.execute(yesterday, [])?)).unwrap();
+    let r = ingest(&app, &engine, &rep("engine", "next")).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+}
+
+#[tokio::test]
+async fn old_reports_go_only_when_asked_and_never_the_newest() {
+    use dashboard_server::health::store::{WINDOW, delete_old};
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
+    let cookie = admin(&app).await;
+    for slug in ["engine", "quiet"] {
+        setup_project(&app, &cookie, slug, "public").await;
+    }
+    // A hundred commits a day apart on one project, three old ones on another.
+    let fill = |c: &mut rusqlite::Connection| {
+        let tx = c.transaction()?;
+        for (project, commits) in [(1, 100), (2, 3)] {
+            for i in 0..commits {
+                let at = chrono::Utc::now() - chrono::Duration::days(200 + i);
+                let at = at.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                let sha = format!("{:040x}", project * 1000 + i);
+                tx.execute(
+                    "INSERT INTO commits (project_id, sha, order_at, first_seen_at) VALUES (?1, ?2, ?3, ?3)",
+                    rusqlite::params![project, sha, at],
+                )?;
+                tx.execute(
+                    "INSERT INTO runs (project_id, commit_id, idem_key, report_hash, check_name, branch, provider,
+                        run_id, run_attempt, conclusion, auth, verified, received_at, report)
+                     VALUES (?1, last_insert_rowid(), ?2, 'h', 'test', 'main', 'local', ?2, 1, 'success', 'token', 0, ?3, '{}')",
+                    rusqlite::params![project, sha, at],
+                )?;
+            }
+        }
+        Ok(tx.commit()?)
+    };
+    state.db.with(fill).unwrap();
+    let count = |c: &mut rusqlite::Connection| {
+        let sql = "SELECT (SELECT COUNT(*) FROM runs WHERE project_id = 1), (SELECT COUNT(*) FROM runs WHERE project_id = 2),
+                   (SELECT COUNT(*) FROM commits)";
+        Ok(c.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
+    };
+    let now = chrono::Utc::now();
+    let kept = |days, most| {
+        let deleted = |c: &mut rusqlite::Connection| delete_old(c, days, now, most);
+        (
+            state.db.with(deleted).unwrap(),
+            state.db.with(count).unwrap(),
+        )
+    };
+    assert_eq!(kept(400, 1000), (0, (100, 3, 103)));
+    assert_eq!(kept(30, 15), (15, (85, 3, 88)), "a bit at a time");
+    let newest = WINDOW as i64;
+    assert_eq!(kept(30, 1000), (25, (newest, 3, newest + 3)));
+    assert_eq!(kept(30, 1000).0, 0);
 }

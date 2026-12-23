@@ -163,10 +163,16 @@ the badge (status only), so rotate the key to revoke old links.
   token, key, password or bearer header is redacted. Unknown fields are refused.
   Full logs stay in CI, linked from each run.
 - **Retention.** Suite and failure details are purged after
-  `HEALTH_DETAIL_RETENTION_DAYS` (default 90); totals and statuses stay.
+  `HEALTH_DETAIL_RETENTION_DAYS` (default 90); totals and statuses stay. Whole
+  reports are kept for good unless `HEALTH_KEEP_DAYS` is set: then those older
+  than that go, except on each project's newest 60 commits.
 - **Limits.** 512 KB per report, 500 suites, 200 failures, 600 reports per
   network (an IPv4 address or an IPv6 /64) per 10 minutes and 1,200 per project
-  per hour, and 30 failed authentications per network in 10 minutes before a 429. Reports must be generated within 24 hours.
+  per hour, and 30 failed authentications per network in 10 minutes before a 429. A project's reports may add `HEALTH_DAILY_MB` a day
+  (UTC). Reports must be generated within 24 hours. A token is checked before
+  its report is read. When GitHub's signing keys can't be fetched the answer
+  is 503, it counts against nobody, and the next fetch waits 5 seconds, then
+  10, 20... up to 5 minutes; the uploader tries again by itself.
 
 ## Configuration
 | Variable | Default |
@@ -176,6 +182,8 @@ the badge (status only), so rotate the key to revoke old links.
 | `HEALTH_OIDC_JWKS_URL` | issuer + `/.well-known/jwks` |
 | `HEALTH_GITHUB_OWNERS` | any owner (comma-separated list to restrict, e.g. `ROMAGroup`) |
 | `HEALTH_DETAIL_RETENTION_DAYS` | 90 |
+| `HEALTH_DAILY_MB` | 200 per project; 0 is no limit |
+| `HEALTH_KEEP_DAYS` | unset: reports are kept for good. 30 or more **deletes** older ones |
 
 Ingest must be reachable from CI runners, so the reverse proxy has to expose
 `/v1/ingest` (and the badge paths, for public READMEs) to the internet.

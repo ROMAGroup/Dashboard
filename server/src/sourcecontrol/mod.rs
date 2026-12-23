@@ -377,6 +377,24 @@ pub async fn ingest(
                 "Send the snapshot with Authorization: Bearer <project ingest token>.".into(),
             ))
         })?;
+    let hash = crypto::hash_token(&token);
+    let found: Option<(i64, i64)> = state
+        .db
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT id, project_id FROM project_tokens
+                 WHERE token_hash = ?1 AND scope = 'ingest' AND revoked_at IS NULL",
+                [&hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })
+        .await?;
+    let (token_id, project_id) = found.ok_or_else(|| {
+        denied(AppError::Auth(
+            "That ingest token isn't valid or was revoked.".into(),
+        ))
+    })?;
     let mut snap: ScSnapshot = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad(format!("The snapshot isn't valid: {e}")))?;
     snap.sanitize();
@@ -390,41 +408,18 @@ pub async fn ingest(
             "generated_at is more than a day from the server's clock. Send snapshots when they are made.",
         ));
     }
-    let (hash, slug) = (crypto::hash_token(&token), snap.project.clone());
-    let found = state
+    let slug = snap.project.clone();
+    let project = state
         .db
-        .read(move |c| {
-            let row: Option<(i64, i64)> = c
-                .query_row(
-                    "SELECT id, project_id FROM project_tokens
-                     WHERE token_hash = ?1 AND scope = 'ingest' AND revoked_at IS NULL",
-                    [&hash],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((token_id, pid)) = row else {
-                return Ok(None);
-            };
-            Ok(Some((
-                token_id,
-                store::project_by_slug(c, &slug)?.filter(|p| p.id == pid),
-            )))
-        })
-        .await?;
-    let (token_id, project) = match found {
-        None => {
-            return Err(denied(AppError::Auth(
-                "That ingest token isn't valid or was revoked.".into(),
-            )));
-        }
-        Some((_, None)) => {
-            return Err(denied(AppError::Denied(format!(
+        .read(move |c| store::project_by_slug(c, &slug))
+        .await?
+        .filter(|p| p.id == project_id)
+        .ok_or_else(|| {
+            denied(AppError::Denied(format!(
                 "This token can't report for project {:?}.",
                 snap.project
-            ))));
-        }
-        Some((t, Some(p))) => (t, p),
-    };
+            )))
+        })?;
     if project.archived {
         return Err(AppError::Denied(
             "This project is archived and doesn't accept snapshots.".into(),

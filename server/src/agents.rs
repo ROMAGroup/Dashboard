@@ -253,7 +253,9 @@ pub async fn ingest(
         return Err(AppError::TooManyRequests);
     }
     let denied = |e: AppError| {
-        state.ingest_limiter.allow(&fail_key, usize::MAX, TEN_MIN);
+        if !matches!(e, AppError::Unavailable(_)) {
+            state.ingest_limiter.allow(&fail_key, usize::MAX, TEN_MIN);
+        }
         e
     };
     let Some(repo) = state.config.health.agent_scores_repo.clone() else {
@@ -273,7 +275,7 @@ pub async fn ingest(
         .oidc
         .verify(&state.http, &token)
         .await
-        .map_err(|m| denied(AppError::Auth(m)))?;
+        .map_err(|r| denied(r.into()))?;
     if !claims.repository.eq_ignore_ascii_case(&repo) {
         return Err(denied(AppError::Denied(format!(
             "Only {repo} can send the agent scoreboard."

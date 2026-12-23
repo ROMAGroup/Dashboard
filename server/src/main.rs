@@ -115,6 +115,7 @@ async fn run(config: Config) {
     // software-health details past their retention.
     let db = state.db.clone();
     let retention = state.config.health.detail_retention_days;
+    let keep = state.config.health.keep_days;
     let stopping = state.stopping.clone();
     let housekeeping = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
@@ -133,6 +134,13 @@ async fn run(config: Config) {
                         [&n],
                     )?;
                     dashboard_server::health::store::purge(c, retention, chrono::Utc::now())?;
+                    if let Some(days) = keep {
+                        let now = chrono::Utc::now();
+                        let n = dashboard_server::health::store::delete_old(c, days, now, 2000)?;
+                        if n > 0 {
+                            tracing::info!("deleted {n} reports older than {days} days");
+                        }
+                    }
                     Ok(())
                 })
                 .await;

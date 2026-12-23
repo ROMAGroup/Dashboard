@@ -34,6 +34,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         14,
         include_str!("../migrations/0014_versions_and_google_queue.sql"),
     ),
+    (15, include_str!("../migrations/0015_report_usage.sql")),
 ];
 
 /// What a migration says. Line ends don't count: Git may change them.
