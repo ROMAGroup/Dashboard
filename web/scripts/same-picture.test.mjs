@@ -38,8 +38,9 @@ describe("looksSame", () => {
     for (const f of [0, 1, 2, 3, 4]) expect(looksSame(png(rows), png(rows, rows.map(() => f))), `filter ${f}`).toBe(true);
   });
   it("breaks a tie between neighbours the way PNG says", () => {
-    const tie = [[10, 10, 10, 0, 0, 0], [15, 15, 15, 7, 7, 7]];
-    expect(looksSame(png(tie), png(tie, [0, 4]))).toBe(true);
+    const upOrCorner = [[10, 10, 10, 0, 0, 0], [15, 15, 15, 7, 7, 7]];
+    const leftOrCorner = [[60, 60, 60, 70, 70, 70], [40, 40, 40, 7, 7, 7]];
+    for (const tie of [upOrCorner, leftOrCorner]) expect(looksSame(png(tie), png(tie, [0, 4])), `${tie}`).toBe(true);
   });
   it("overlooks a small step in either direction, and no more, in the last pixel too", () => {
     for (const by of [1, -1, 8, -8]) expect(looksSame(png(rows), png(with1(by))), `${by}`).toBe(true);
