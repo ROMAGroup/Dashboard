@@ -1,18 +1,20 @@
 // Service worker for the installed app.
 //
 // It only makes the app itself load fast and open offline. It never stores
-// studio data: /api, /feed and /v1 always go to the network, so nothing
-// private is left on a phone after signing out.
+// studio data: /api, /feed, /v1 and badges (a private project's shows how it
+// is doing) always go to the network, so nothing private is left on a phone
+// after signing out.
 //
 // - Hashed build files (/assets/*) never change: cache first.
 // - Page loads: network first, falling back to the last app shell.
 // - Icons, manifest, fonts and guide pictures: cache, refreshed in the background.
 
-const SHELL = "roma-shell-v1";
+// v2: v1 could hold badges. Opening the new version deletes it.
+const SHELL = "roma-shell-v2";
 const ASSETS = "roma-assets-v1";
 const KEEP = [SHELL, ASSETS];
 const MAX_ASSETS = 80;
-const NEVER = ["/api/", "/feed/", "/v1/"];
+const NEVER = ["/api/", "/feed/", "/v1/", "/build/", "/tests/", "/coverage/", "/health/", "/status/"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

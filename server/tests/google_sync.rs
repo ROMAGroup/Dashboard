@@ -586,3 +586,30 @@ async fn an_event_counts_as_deleted_only_if_the_calendar_answers() {
     assert_eq!(sync(&mut c).await["removed"], 1);
     assert_eq!(sync(&mut c).await["removed"], 0);
 }
+
+/// The link back from Google works without a session, so it must belong to
+/// someone who may still connect a calendar.
+#[tokio::test]
+async fn someone_who_lost_the_permission_cant_finish_connecting() {
+    let (mut admin, _) = connected().await;
+    ok(&mut admin, "DELETE", "/api/google", json!({})).await;
+    let role = json!({ "name": "Planner", "permissions": ["integrations.manage"] });
+    ok(&mut admin, "POST", "/api/roles", role).await;
+    let link = json!({ "role": "planner", "email": "kit@studio.example" });
+    let link = ok(&mut admin, "POST", "/api/invites", link).await;
+    let token = link["url"].as_str().unwrap().split('#').nth(1).unwrap();
+    let mut kit = (admin.0.clone(), None);
+    let join = json!({ "token": token, "name": "Kit", "password": "a long enough password" });
+    ok(&mut kit, "POST", "/api/invites/accept", join).await;
+    let v = ok(&mut kit, "POST", "/api/google/connect", json!({})).await;
+    let state = v["url"].as_str().unwrap().split("state=").nth(1).unwrap();
+
+    let id = ok(&mut kit, "GET", "/api/auth/me", json!({})).await["id"].clone();
+    let demoted = json!({ "name": "Kit", "role": "viewer", "disabled": false });
+    ok(&mut admin, "PUT", &format!("/api/users/{id}"), demoted).await;
+    let back = format!("/api/google/callback?code=x&state={state}");
+    let (_, _, h) = call(&kit.0, &mut None, "GET", &back, json!({})).await;
+    assert!(h["location"].to_str().unwrap().contains("google_error"));
+    let status = ok(&mut admin, "GET", "/api/google", json!({})).await;
+    assert_eq!(status["connected"], false);
+}

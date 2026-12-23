@@ -347,4 +347,24 @@ pub mod tests {
         assert_eq!(s.name, s.id);
         assert!(!s.person.contains('\n') && s.person.contains("[REDACTED]"));
     }
+
+    /// Every text field an installation sends, as `sanitize` must leave it.
+    #[test]
+    fn sanitize_covers_every_text_field() {
+        let secret = format!("a\u{7}b\nghp_{} c", "Zq7".repeat(12));
+        let t = || secret.clone();
+        let mut s = instance();
+        s.name = t();
+        s.person = t();
+        s.repos[0].name = t();
+        s.not_measured = vec![t(); sc_limits::MAX_NOT_MEASURED + 5];
+        s.tool = Some(t());
+        s.sanitize();
+        let out = serde_json::to_string(&s).unwrap();
+        assert!(!out.contains("Zq7") && !out.contains("\\u00"), "{out}");
+        assert_eq!(s.not_measured.len(), sc_limits::MAX_NOT_MEASURED);
+        for name in [&s.name, &s.person, &s.repos[0].name] {
+            assert_eq!(name, "ab [REDACTED] c");
+        }
+    }
 }

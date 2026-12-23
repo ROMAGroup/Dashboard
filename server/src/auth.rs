@@ -429,6 +429,12 @@ const WINDOW: Duration = Duration::from_secs(15 * 60);
 const MAX_PER_IP: usize = 20;
 const MAX_PER_EMAIL: usize = 8;
 
+/// What a failed sign-in is counted under. The address is hashed, so what
+/// someone types takes the same little memory however long it is.
+fn email_key(email: &str) -> String {
+    format!("email:{}", crypto::hash_token(email))
+}
+
 impl LoginLimiter {
     fn count(&self, key: &str) -> usize {
         let mut map = self.failures.lock().unwrap_or_else(|p| p.into_inner());
@@ -440,7 +446,7 @@ impl LoginLimiter {
 
     pub fn check(&self, ip: Option<IpAddr>, email: &str) -> AppResult<()> {
         let ip_blocked = ip.is_some_and(|ip| self.count(&format!("ip:{ip}")) >= MAX_PER_IP);
-        if ip_blocked || self.count(&format!("email:{email}")) >= MAX_PER_EMAIL {
+        if ip_blocked || self.count(&email_key(email)) >= MAX_PER_EMAIL {
             return Err(AppError::TooManyRequests);
         }
         Ok(())
@@ -452,7 +458,7 @@ impl LoginLimiter {
         if let Some(ip) = ip {
             map.entry(format!("ip:{ip}")).or_default().push(n);
         }
-        map.entry(format!("email:{email}")).or_default().push(n);
+        map.entry(email_key(email)).or_default().push(n);
         // Keep memory bounded if someone sprays random emails.
         if map.len() > 10_000 {
             let cutoff = n - WINDOW;
@@ -462,7 +468,7 @@ impl LoginLimiter {
 
     pub fn succeed(&self, email: &str) {
         let mut map = self.failures.lock().unwrap_or_else(|p| p.into_inner());
-        map.remove(&format!("email:{email}"));
+        map.remove(&email_key(email));
     }
 }
 
@@ -502,6 +508,18 @@ mod tests {
         assert!(l.check(ip, "b@x").is_ok());
         l.succeed("a@x");
         assert!(l.check(ip, "a@x").is_ok());
+    }
+
+    #[test]
+    fn a_failed_sign_in_takes_the_same_memory_whatever_was_typed() {
+        let l = LoginLimiter::default();
+        for email in ["a@x".to_string(), "a".repeat(1_000_000)] {
+            assert!(l.check(None, &email).is_ok());
+            l.fail(None, &email);
+        }
+        let map = l.failures.lock().unwrap();
+        assert_eq!(map.len(), 2);
+        assert!(map.keys().all(|k| k.len() < 100));
     }
 
     #[test]

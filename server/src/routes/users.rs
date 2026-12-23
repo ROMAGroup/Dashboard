@@ -134,6 +134,12 @@ pub async fn update(
                     ensure_can_seat_all(&tx, &user, id)?;
                 }
                 tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+                // For good: a reset link made before must not work again when
+                // the account comes back.
+                tx.execute(
+                    "DELETE FROM invites WHERE reset_user_id = ?1 AND used_at IS NULL",
+                    [id],
+                )?;
                 // A deactivated account frees its seats; the terms stay in
                 // the record, each ended with the reason.
                 let n = now();
@@ -302,9 +308,17 @@ pub async fn reset_link(
     state
         .db
         .call(move |conn| {
-            let (name, role): (String, String) =
-                conn.query_row("SELECT name, role FROM users WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let (name, role, disabled): (String, String, bool) = conn.query_row(
+                "SELECT name, role, disabled FROM users WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
             ensure_can_enter(conn, &user, id)?;
+            if disabled {
+                return Err(AppError::bad(
+                    "That account is deactivated. Reactivate it first, then make a reset link.",
+                ));
+            }
             let expires = ts(chrono::Utc::now() + chrono::Duration::hours(RESET_HOURS));
             conn.execute(
                 "INSERT INTO invites (token_hash, role, created_by, created_at, expires_at, reset_user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

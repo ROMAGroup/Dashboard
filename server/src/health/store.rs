@@ -771,12 +771,11 @@ fn metric_events(commits: &[CommitData], policy: &Policy, report: &Report, event
         );
     }
 
-    let sev = |crit: u32, high: u32| crit as u64 * 1000 + high as u64;
     if !report.security.is_empty() {
-        let crit: u32 = report.security.iter().map(|s| s.critical).sum();
-        let high: u32 = report.security.iter().map(|s| s.high).sum();
+        let crit: u64 = report.security.iter().map(|s| u64::from(s.critical)).sum();
+        let high: u64 = report.security.iter().map(|s| u64::from(s.high)).sum();
         if let Some([pc, ph, _, _]) = last.security
-            && sev(crit, high) > pc * 1000 + ph
+            && crit * 1000 + high > pc * 1000 + ph
         {
             events.push(
                 "security_change",

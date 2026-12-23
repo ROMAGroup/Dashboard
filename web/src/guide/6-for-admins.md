@@ -4,7 +4,7 @@ Only for people who run the Dashboard. Most people never need this.
 
 ## Inviting people
 
-**Settings > People > Invite** makes a link that lets one person join. It works once and expires after 7 days. If someone forgets their password, make them a reset link from the same page.
+**Settings > People > Invite** makes a link that lets one person join. It works once and expires after 7 days. If someone forgets their password, make them a reset link from the same page. Both links also stop working if the person who made them is deactivated or can't manage people any more. Deactivating someone ends their reset link for good, so make a new one after you reactivate them.
 
 ![People](../../public/guide/settings-people.png)
 

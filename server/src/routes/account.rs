@@ -324,6 +324,33 @@ fn find_invite(conn: &rusqlite::Connection, token: &str) -> AppResult<Option<Inv
         .optional()?)
 }
 
+/// The invite or reset link behind `token`, if it still works. A link passes
+/// on its maker's right to manage people, so it ends with that right: when
+/// they are deactivated, or can no longer give the role or (for a reset) enter
+/// the account, which may have been given a seat since. A reset link also ends
+/// when the account it is for is deactivated.
+fn usable_invite(conn: &rusqlite::Connection, token: &str) -> AppResult<InviteRow> {
+    let inv = find_invite(conn, token)?.ok_or_else(|| {
+        AppError::bad("This link has expired or was already used. Ask an admin for a new one.")
+    })?;
+    let gone = || AppError::bad("This link no longer works. Ask an admin for a new one.");
+    let maker = auth::load_user(conn, inv.created_by)?
+        .filter(|m| m.can("people.manage"))
+        .ok_or_else(gone)?;
+    match inv.reset_user_id {
+        Some(uid) => {
+            auth::load_user(conn, uid)?.ok_or_else(gone)?;
+            users::ensure_can_enter(conn, &maker, uid)
+        }
+        None => users::ensure_can_grant(conn, &maker, &inv.role),
+    }
+    .map_err(|e| match e {
+        AppError::BadRequest(_) => gone(),
+        other => other,
+    })?;
+    Ok(inv)
+}
+
 /// Tells the invite page what kind of link it is. POST so the token never
 /// lands in access logs as a query string.
 pub async fn lookup_invite(
@@ -333,8 +360,10 @@ pub async fn lookup_invite(
     state
         .db
         .call(move |conn| {
-            let Some(inv) = find_invite(conn, &input.token)? else {
-                return Ok(Json(json!({ "valid": false })));
+            let inv = match usable_invite(conn, &input.token) {
+                Ok(inv) => inv,
+                Err(AppError::BadRequest(_)) => return Ok(Json(json!({ "valid": false }))),
+                Err(e) => return Err(e),
             };
             let reset_for = match inv.reset_user_id {
                 Some(uid) => Some(conn.query_row(
@@ -367,6 +396,13 @@ pub async fn accept_invite(
     headers: HeaderMap,
     Json(input): Json<AcceptInput>,
 ) -> AppResult<Response> {
+    // Hashing a password is slow on purpose, so a stranger without a working
+    // link doesn't get that far.
+    let token = input.token.clone();
+    state
+        .db
+        .call(move |conn| usable_invite(conn, &token).map(|_| ()))
+        .await?;
     crypto::validate_password(&input.password)?;
     let hash = crypto::hash_password(&input.password)?;
     let ua = user_agent(&headers);
@@ -374,18 +410,9 @@ pub async fn accept_invite(
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
-            let inv = find_invite(&tx, &input.token)?
-                .ok_or_else(|| AppError::bad("This link has expired or was already used. Ask an admin for a new one."))?;
+            let inv = usable_invite(&tx, &input.token)?;
             let n = now();
             let user_id = if let Some(uid) = inv.reset_user_id {
-                // The person may have been given a seat since the link was
-                // made that its maker couldn't pass on.
-                let maker = auth::load_user(&tx, inv.created_by)?;
-                let gone = || AppError::bad("This link no longer works for this account. Ask an admin for a new one.");
-                users::ensure_can_enter(&tx, &maker.ok_or_else(gone)?, uid).map_err(|e| match e {
-                    AppError::BadRequest(_) => gone(),
-                    other => other,
-                })?;
                 tx.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![hash, uid])?;
                 tx.execute("DELETE FROM sessions WHERE user_id = ?1", [uid])?;
                 let name: String = tx.query_row("SELECT name FROM users WHERE id = ?1", [uid], |r| r.get(0))?;

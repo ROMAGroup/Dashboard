@@ -642,3 +642,66 @@ fn seed_demo_fills_the_sourcecontrol_tab_without_names_in_ids() {
     })
     .unwrap();
 }
+
+/// Bad tokens and floods are stopped by address, and one project's machines
+/// can't fill the store without end.
+#[tokio::test]
+async fn snapshot_uploads_are_limited() {
+    let set_up = async || {
+        let state = AppState::new(Config::for_tests()).unwrap();
+        let app = router(state.clone());
+        let cookie = admin(&app).await;
+        project(&app, &cookie, "sourcecontrol", "studio").await;
+        let ingest = token(&app, &cookie, "sourcecontrol", "ingest").await;
+        (state, app, ingest)
+    };
+    let good = instance("aaa1", "0.2.0");
+
+    let (_, app, ingest) = set_up().await;
+    for _ in 0..30 {
+        let r = post(&app, "rdt_wrongwrongwrongwrongwrong", &good).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+    let r = post(&app, &ingest, &good).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "bad tokens");
+
+    let (_, app, ingest) = set_up().await;
+    for _ in 0..600 {
+        let r = post(&app, &ingest, &json!({})).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    }
+    let r = post(&app, &ingest, &good).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "one address");
+
+    let (state, app, ingest) = set_up().await;
+    assert_eq!(post(&app, &ingest, &good).await.status, StatusCode::CREATED);
+    // The rest of the hour's 2,000, as if many machines had sent them.
+    let hour = std::time::Duration::from_secs(3600);
+    while state.ingest_limiter.count("sc-project:1", hour) < 2000 {
+        assert!(state.ingest_limiter.allow("sc-project:1", 2000, hour));
+    }
+    let r = post(&app, &ingest, &good).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "one project");
+}
+
+/// Another project's token reads a public project as a stranger does.
+#[tokio::test]
+async fn another_projects_token_sees_no_person_either() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let cookie = admin(&app).await;
+    project(&app, &cookie, "sourcecontrol", "public").await;
+    project(&app, &cookie, "other", "studio").await;
+    let ingest = token(&app, &cookie, "sourcecontrol", "ingest").await;
+    let r = post(&app, &ingest, &instance("aaa1", "0.2.0")).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let read = token(&app, &cookie, "other", "read").await;
+    let auth = format!("Bearer {read}");
+    for path in [
+        "/v1/projects/sourcecontrol/sourcecontrol",
+        "/v1/projects/sourcecontrol/sourcecontrol/instance/aaa1",
+    ] {
+        let r = send(&app, "GET", path, &[("authorization", &auth)], None).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.text);
+        assert!(!r.text.contains("\"Sam\""), "{path}: {}", r.text);
+    }
+}

@@ -143,6 +143,16 @@ impl Viewer {
             Viewer::Token(id) => *id == p.id || p.is_public(),
         }
     }
+
+    /// Whether this is someone signed in, or this project's own token. Anyone
+    /// else reads a public project as a stranger does.
+    pub(crate) fn is_inside(&self, p: &Project) -> bool {
+        match self {
+            Viewer::Anonymous => false,
+            Viewer::User(_) => true,
+            Viewer::Token(id) => *id == p.id,
+        }
+    }
 }
 
 /// The project, if this viewer may see it. Private projects that exist and

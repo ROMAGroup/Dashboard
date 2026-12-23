@@ -370,7 +370,8 @@ impl Report {
             if s.tests > limits::MAX_TESTS {
                 return Err(format!("suite {:?} has too many tests", s.name));
             }
-            if s.passed + s.failed + s.skipped != s.tests {
+            let counted = s.passed.checked_add(s.failed);
+            if counted.and_then(|n| n.checked_add(s.skipped)) != Some(s.tests) {
                 return Err(format!(
                     "suite {:?}: passed + failed + skipped must equal tests",
                     s.name
@@ -652,6 +653,173 @@ mod tests {
         // Commit ids are not mistaken for secrets.
         let sha = "a".repeat(40);
         assert_eq!(clean(&sha, 1000), sha);
+    }
+
+    #[test]
+    fn counts_that_only_add_up_by_overflowing_are_refused() {
+        let mut r = sample();
+        r.suites[0].tests = 1;
+        r.suites[0].failed = 2;
+        r.suites[0].passed = u64::MAX;
+        assert!(r.validate().unwrap_err().contains("must equal"));
+    }
+
+    #[test]
+    fn reports_over_a_limit_are_refused() {
+        use limits::*;
+        type Edit = fn(&mut Report);
+        let over: Vec<(&str, Edit)> = vec![
+            ("schema", |r| r.schema = 2),
+            ("project", |r| r.project = "../engine".into()),
+            ("check", |r| r.check = "<b>".into()),
+            ("run.provider", |r| r.run.provider = "other".into()),
+            ("run.id", |r| r.run.id = "1/2".into()),
+            ("run.id", |r| r.run.id = "1".repeat(101)),
+            ("run.attempt", |r| r.run.attempt = 0),
+            ("run.attempt", |r| r.run.attempt = 1001),
+            ("generated_at", |r| r.generated_at = Some("soon".into())),
+            ("suites", |r| {
+                r.suites[0].failures.clear();
+                r.suites = vec![r.suites[0].clone(); MAX_SUITES + 1];
+            }),
+            ("failure excerpts", |r| {
+                r.suites[0].tests = MAX_FAILURES as u64 + 3;
+                r.suites[0].failed = MAX_FAILURES as u64 + 1;
+                r.suites[0].failures = vec![r.suites[0].failures[0].clone(); MAX_FAILURES + 1];
+            }),
+            ("more failures than it counts", |r| {
+                let f = r.suites[0].failures[0].clone();
+                r.suites[0].failures.push(f);
+            }),
+            ("flaky", |r| {
+                r.suites[0].flaky = vec!["t".into(); MAX_FLAKY + 1]
+            }),
+            ("too many tests", |r| {
+                r.suites[0].tests = MAX_TESTS + 1;
+                r.suites[0].passed = MAX_TESTS;
+            }),
+            ("benchmarks", |r| {
+                r.benchmarks = (0..=MAX_BENCHMARKS)
+                    .map(|i| Benchmark {
+                        name: format!("b{i}"),
+                        value: 1.0,
+                        unit: "ms".into(),
+                        lower_is_better: true,
+                    })
+                    .collect();
+            }),
+            ("finite", |r| {
+                r.benchmarks = vec![Benchmark {
+                    name: "b".into(),
+                    value: f64::INFINITY,
+                    unit: "ms".into(),
+                    lower_is_better: true,
+                }]
+            }),
+            ("security scans", |r| {
+                r.security = vec![
+                    SecurityScan {
+                        tool: "audit".into(),
+                        critical: 0,
+                        high: 0,
+                        medium: 0,
+                        low: 0,
+                    };
+                    MAX_SCANS + 1
+                ]
+            }),
+        ];
+        for (want, edit) in over {
+            let mut r = sample();
+            edit(&mut r);
+            let e = r.validate().expect_err(want);
+            assert!(e.contains(want), "{want}: {e}");
+        }
+    }
+
+    /// Each kind of secret alone, with no `token=` beside it to give it away.
+    #[test]
+    fn every_kind_of_secret_is_redacted_on_its_own() {
+        let x = "Zq7".repeat(12);
+        for secret in [
+            format!("ghp_{x}"),
+            format!("gho_{x}"),
+            format!("github_pat_{x}"),
+            format!("rdt_{x}"),
+            format!("AKIA{}", "Q7".repeat(8)),
+            format!("ASIA{}", "Q7".repeat(8)),
+            format!("AIza{x}"),
+            format!("xoxb-{x}"),
+            format!("sk-{x}"),
+            format!("eyJ{x}.{x}.{x}"),
+            format!("Basic {x}"),
+            format!("https://kit:{x}@studio.example/a"),
+            format!("DB_PASSWORD: \"{x} {x}\""),
+            format!("api-key='{x} {x}'"),
+            // Cut off before its last line.
+            format!("-----BEGIN PRIVATE KEY-----\n{x}\n{x}"),
+        ] {
+            let c = clean(&format!("saw {secret} here"), 1000);
+            assert!(c.starts_with("saw "), "{c}");
+            for part in ["Zq7", "Q7Q7"] {
+                assert!(!c.contains(part), "{secret} became {c}");
+            }
+        }
+    }
+
+    /// A secret in any text field, split by a colour code or not, is gone
+    /// before the report is stored. A new text field belongs in here.
+    #[test]
+    fn sanitize_covers_every_text_field() {
+        let secret = format!("a\u{7}b gh\u{1b}[31mp_{} c", "Zq7".repeat(12));
+        let t = || secret.clone();
+        let mut r = sample();
+        r.project = t();
+        r.check = t();
+        r.commit.title = Some(t());
+        r.commit.author = Some(t());
+        r.run.workflow = t();
+        r.run.job = t();
+        r.run.event = t();
+        r.run.url = t();
+        r.run.runner = t();
+        r.suites[0].name = t();
+        r.suites[0].group = Some(t());
+        r.suites[0].failures[0] = Failure {
+            test: t(),
+            message: t(),
+            file: Some(t()),
+            line: None,
+        };
+        r.suites[0].flaky = vec![t()];
+        r.benchmarks = vec![Benchmark {
+            name: t(),
+            value: 1.0,
+            unit: t(),
+            lower_is_better: true,
+        }];
+        r.security = vec![SecurityScan {
+            tool: t(),
+            critical: 0,
+            high: 0,
+            medium: 0,
+            low: 0,
+        }];
+        r.diagnostics = Some(Diagnostics {
+            errors: 1,
+            warnings: 0,
+            samples: vec![t(); limits::MAX_SAMPLES + 5],
+        });
+        r.tool = Some(t());
+        r.sanitize();
+        let out = serde_json::to_string(&r).unwrap();
+        assert!(!out.contains("Zq7"), "{out}");
+        assert!(!out.contains("\\u00"), "a control character: {out}");
+        assert_eq!(
+            out.matches("ab [REDACTED] c").count(),
+            19 + limits::MAX_SAMPLES
+        );
+        assert_eq!(r.diagnostics.unwrap().samples.len(), limits::MAX_SAMPLES);
     }
 
     #[test]

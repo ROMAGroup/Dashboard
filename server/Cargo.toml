@@ -42,3 +42,8 @@ rsa = "0.10"
 opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3
+# Password hashing too: nearly every API test makes accounts.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
