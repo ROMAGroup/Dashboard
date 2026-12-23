@@ -69,6 +69,8 @@ pub struct Entry {
     pub created_at: String,
     pub updated_by_name: Option<String>,
     pub updated_at: String,
+    /// Goes up with every change to what people see.
+    pub version: i64,
     pub archived_at: Option<String>,
     pub readings: Vec<Reading>,
     pub comment_count: i64,
@@ -77,7 +79,7 @@ pub struct Entry {
 
 const SELECT: &str = "SELECT e.id, e.kind, e.title, e.body, e.date_start, e.date_end, e.all_day, e.status,
     e.progress, e.pinned, e.visibility, e.team_id, e.info_type_id, e.parent_id, e.data, e.source,
-    CASE WHEN e.google_version IS NOT NULL THEN e.google_event_id END, e.created_by, cu.name, e.created_at, uu.name, e.updated_at, e.archived_at
+    CASE WHEN e.google_version IS NOT NULL THEN e.google_event_id END, e.created_by, cu.name, e.created_at, uu.name, e.updated_at, e.archived_at, e.version
     FROM entries e LEFT JOIN users cu ON cu.id = e.created_by LEFT JOIN users uu ON uu.id = e.updated_by";
 
 /// How much of each text a list sends, and how much it sends in all.
@@ -120,6 +122,7 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         updated_by_name: r.get(20)?,
         updated_at: r.get(21)?,
         archived_at: r.get(22)?,
+        version: r.get(23)?,
         readings: vec![],
         comment_count: 0,
         can_edit: false,
@@ -556,7 +559,11 @@ pub struct EntryInput {
     pub data: Value,
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Optimistic concurrency: the `updated_at` the editor started from.
+    /// The `version` the editor started from: a save over a newer one is
+    /// refused.
+    #[serde(default)]
+    pub expected_version: Option<i64>,
+    /// The same by `updated_at`, for pages opened before there were versions.
     #[serde(default)]
     pub expected_updated_at: Option<String>,
 }
@@ -1034,8 +1041,12 @@ pub async fn update(
             if !old.can_edit {
                 return Err(AppError::Forbidden);
             }
-            if let Some(exp) = &input.expected_updated_at
-                && *exp != old.updated_at {
+            let stale = input.expected_version.is_some_and(|v| v != old.version)
+                || input
+                    .expected_updated_at
+                    .as_ref()
+                    .is_some_and(|t| *t != old.updated_at);
+            if stale {
                     return Err(AppError::Conflict(format!(
                         "{} changed this while you were editing. Reload to see their version.",
                         old.updated_by_name.clone().unwrap_or_else(|| "Someone".into())
@@ -1259,6 +1270,26 @@ fn fmt_num(v: f64) -> String {
     }
 }
 
+/// A reading or a comment that is gone, on the entry it was on.
+fn log_removal(
+    conn: &Connection,
+    user: &CurrentUser,
+    entry: &Entry,
+    action: &str,
+    detail: String,
+) -> AppResult<()> {
+    let row = Act {
+        action,
+        entry_id: Some(entry.id),
+        entry_kind: Some(&entry.kind),
+        entry_title: &entry.title,
+        visibility: entry.visibility.as_str(),
+        team_id: entry.team_id,
+        detail,
+    };
+    activity::log(conn, Some(user.id), row)
+}
+
 pub async fn delete_reading(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -1266,17 +1297,24 @@ pub async fn delete_reading(
 ) -> AppResult<Json<Value>> {
     state
         .db
-        .call(move |conn| {
-            let (entry_id, by): (i64, Option<i64>) = conn.query_row(
-                "SELECT entry_id, created_by FROM readings WHERE id = ?1",
+        .write(move |conn| {
+            let (entry_id, by, value): (i64, Option<i64>, f64) = conn.query_row(
+                "SELECT entry_id, created_by, value FROM readings WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-            load_entry(conn, &user, entry_id)?;
+            let entry = load_entry(conn, &user, entry_id)?;
             if !(user.can("entries.delete") || by == Some(user.id)) {
                 return Err(AppError::Forbidden);
             }
             conn.execute("DELETE FROM readings WHERE id = ?1", [id])?;
+            log_removal(
+                conn,
+                &user,
+                &entry,
+                "entry.reading_removed",
+                value.to_string(),
+            )?;
             Ok(Json(json!({ "ok": true })))
         })
         .await
@@ -1331,17 +1369,19 @@ pub async fn delete_comment(
 ) -> AppResult<Json<Value>> {
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let (entry_id, by): (i64, Option<i64>) = conn.query_row(
                 "SELECT entry_id, user_id FROM comments WHERE id = ?1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            load_entry(conn, &user, entry_id)?;
+            let entry = load_entry(conn, &user, entry_id)?;
             if !(user.can("entries.delete") || by == Some(user.id)) {
                 return Err(AppError::Forbidden);
             }
             conn.execute("DELETE FROM comments WHERE id = ?1", [id])?;
+            // Not what it said: it was removed for a reason.
+            log_removal(conn, &user, &entry, "entry.comment_removed", String::new())?;
             Ok(Json(json!({ "ok": true })))
         })
         .await

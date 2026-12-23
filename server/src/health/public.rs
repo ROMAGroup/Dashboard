@@ -27,6 +27,9 @@ pub struct Strangers {
     turn: Arc<Semaphore>,
     /// Hashes of sessions and tokens that were right lately.
     good: std::sync::Mutex<HashSet<String>>,
+    /// Hashes of the projects' tokens, revoked ones too: the database says
+    /// whether one still counts.
+    tokens: std::sync::Mutex<HashSet<String>>,
     /// The project list as sent, by whether it includes archived ones.
     pub lists: Kept<bool, String>,
     /// Public projects as judged, by slug.
@@ -39,6 +42,7 @@ impl Default for Strangers {
             asked: RateLimiter::default(),
             turn: Arc::new(Semaphore::new(1)),
             good: Default::default(),
+            tokens: Default::default(),
             lists: Kept::default(),
             projects: Kept::default(),
         }
@@ -59,7 +63,7 @@ impl Strangers {
     /// or made-up sessions and tokens would keep the database busy for free.
     /// One that was right before is looked up, as it always is.
     pub fn let_look(&self, network: &str, given: Option<&str>) -> AppResult<()> {
-        let known = given.is_some_and(|g| self.good().contains(g));
+        let known = given.is_some_and(|g| self.good().contains(g) || self.has_token(g));
         if known || self.asked.count(network, MINUTE) < PER_MINUTE {
             Ok(())
         } else {
@@ -77,6 +81,20 @@ impl Strangers {
             }
             good.insert(hash.to_string());
         }
+    }
+
+    /// Learns the tokens there are, at the start and as each is made. Then a
+    /// right one is known as such before it is first used.
+    pub fn has_tokens(&self, hashes: impl IntoIterator<Item = String>) {
+        self.tokens().extend(hashes);
+    }
+
+    pub fn has_token(&self, hash: &str) -> bool {
+        self.tokens().contains(hash)
+    }
+
+    fn tokens(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.tokens.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn good(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {

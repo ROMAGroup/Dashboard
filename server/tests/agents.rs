@@ -263,8 +263,8 @@ async fn a_token_made_elsewhere_for_elsewhere_or_too_old_is_refused() {
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
 }
 
-/// Ten bad tokens, or thirty tries of any kind, and the address must wait,
-/// even with a good token.
+/// Ten bad tokens and the address must wait, thirty tries of any kind and
+/// the repository. A good token isn't held up by bad ones.
 #[tokio::test]
 async fn repeated_tries_from_one_address_are_stopped() {
     let (first, gh) = app(Some(REPO)).await;
@@ -272,7 +272,13 @@ async fn repeated_tries_from_one_address_are_stopped() {
         let r = upload(&first, "not a token", &board()).await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
     }
-    let r = upload(&first, &sign(&gh, &claims("g1")), &board()).await;
+    let r = upload(&first, "not a token", &board()).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.text);
+    let good = sign(&gh, &claims("g1"));
+    let r = upload(&first, &good, &board()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    // Used up, it is a bad one.
+    let r = upload(&first, &good, &board()).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.text);
 
     let (second, gh) = app(Some(REPO)).await;

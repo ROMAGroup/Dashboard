@@ -550,6 +550,7 @@ function BodyForm({ body, bodies, locked, onDone }: { body?: Body; bodies: Body[
   const [windowDays, setWindowDays] = useState(String(body?.window_days ?? 7));
   const [parent, setParent] = useState(body?.parent_id ? String(body.parent_id) : "");
   const [regThreshold, setRegThreshold] = useState(String(body?.reg_threshold_pct ?? 67));
+  const [version] = useState(body?.version);
   // It can't sit under itself or a body below it.
   const parents = bodies.filter((b) => !body || !bodyAndBelow(body.id, bodies).includes(b.id));
   const m = useMutation();
@@ -564,6 +565,7 @@ function BodyForm({ body, bodies, locked, onDone }: { body?: Body; bodies: Body[
       window_days: Number(windowDays),
       parent_id: parent ? Number(parent) : null,
       reg_threshold_pct: Number(regThreshold),
+      expected_version: version,
     };
     const r = await m.run(() => (body ? api.put(`/bodies/${body.id}`, input) : api.post("/bodies", input)));
     if (r) {

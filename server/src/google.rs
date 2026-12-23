@@ -1198,9 +1198,14 @@ pub async fn background(state: AppState) {
             () = state.stopping.wait() => return,
             _ = tick.tick() => {}
         }
-        let due = is_due(&state).await.unwrap_or(false);
-        if due && let Err(e) = run_sync(&state).await {
-            tracing::warn!(?e, "scheduled Google Calendar sync failed");
+        let done = match is_due(&state).await {
+            Ok(true) => run_sync(&state).await.map(|_| ()),
+            other => other.map(|_| ()),
+        };
+        if let Err(e) = done {
+            state
+                .watch
+                .worker_failed("the scheduled Google Calendar sync", e);
         }
     }
 }

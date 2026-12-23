@@ -55,4 +55,6 @@ The **Agents** page fills in once two settings are made: the server's `AGENT_SCO
 ## Google Calendar and exports
 
 - **Settings > Calendar** connects the studio's Google Calendar so meetings and events sync both ways (`docs/google-calendar.md` has the setup). If Google doesn't take an entry, the others still go: it shows there under **Not in Google yet** with Google's reason, and is tried again by itself, less and less often. When it says it stopped trying, fix the entry, or press **Try these again**.
+- **History** can show **Sign-ins and exports** to people who manage people: who signed in, wrong passwords, who downloaded everything, and calendar links made or ended. Pick a person beside it to see theirs, with the wrong passwords others gave for their account.
+- **Settings > Server** shows how the server is doing since it last started: how much it answered, refused and got wrong, and how long people waited to save. Numbers that keep growing under "too busy" or "went wrong" are worth telling whoever runs it.
 - **Settings > Data > Download export** saves what people entered as one file, to read or use elsewhere. The app can't load it back: real backups are made on the computer that runs it.

@@ -26,12 +26,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::auth;
-use crate::crypto;
 use crate::db::ts;
 use crate::error::{AppError, AppResult};
-use crate::health::routes::{Viewer, bearer, reply, status_json, visible};
+use crate::health::routes::{Viewer, reply, status_json, visible};
 use crate::health::store::{self, Project};
+use crate::health::uploads::{Limits, Upload};
 use engine::{Level, NodeLevel};
 
 /// Snapshots kept per node; older ones are deleted.
@@ -39,7 +38,6 @@ pub const KEEP: i64 = 100;
 /// Installations one project may track. A new one past this is refused.
 pub const MAX_NODES: i64 = 1000;
 pub const MAX_BYTES: usize = 256 * 1024;
-const TEN_MIN: StdDuration = StdDuration::from_secs(600);
 const HOUR: StdDuration = StdDuration::from_secs(3600);
 
 pub fn v1() -> Router<AppState> {
@@ -351,32 +349,24 @@ pub async fn ingest(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Response> {
-    let ip = auth::client_network(&headers, peer, state.config.trust_proxy);
-    let fail_key = format!("sc-authfail:{ip}");
-    if !state
-        .ingest_limiter
-        .allow(&format!("sc-ip:{ip}"), 600, TEN_MIN)
-        || state.ingest_limiter.count(&fail_key, TEN_MIN) >= 30
-    {
-        return Err(AppError::TooManyRequests);
-    }
-    let denied = |e: AppError| {
-        state.ingest_limiter.allow(&fail_key, usize::MAX, TEN_MIN);
-        e
+    let limits = Limits {
+        route: "sc-",
+        uploads: 600,
+        refusals: 30,
     };
+    let upload = Upload::new(&state, limits, &headers, peer);
     if body.len() > MAX_BYTES {
-        return Err(AppError::bad(format!(
+        return Err(upload.refuse(AppError::bad(format!(
             "The snapshot is over {} KB. Send counts, not files.",
             MAX_BYTES / 1024
-        )));
+        ))));
     }
-    let token = bearer(&headers)
-        .filter(|t| t.starts_with("rdt_"))
-        .ok_or_else(|| {
-            denied(AppError::Auth(
-                "Send the snapshot with Authorization: Bearer <project ingest token>.".into(),
-            ))
-        })?;
+    let token = upload.bearer(
+        &headers,
+        "Send the snapshot with Authorization: Bearer <project ingest token>.",
+    )?;
+    let token = upload.ingest_token(&token).await?;
+    upload.is_from(&format!("token {}", token.id))?;
     let mut snap: ScSnapshot = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad(format!("The snapshot isn't valid: {e}")))?;
     snap.sanitize();
@@ -390,41 +380,18 @@ pub async fn ingest(
             "generated_at is more than a day from the server's clock. Send snapshots when they are made.",
         ));
     }
-    let (hash, slug) = (crypto::hash_token(&token), snap.project.clone());
-    let found = state
+    let slug = snap.project.clone();
+    let project = state
         .db
-        .read(move |c| {
-            let row: Option<(i64, i64)> = c
-                .query_row(
-                    "SELECT id, project_id FROM project_tokens
-                     WHERE token_hash = ?1 AND scope = 'ingest' AND revoked_at IS NULL",
-                    [&hash],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((token_id, pid)) = row else {
-                return Ok(None);
-            };
-            Ok(Some((
-                token_id,
-                store::project_by_slug(c, &slug)?.filter(|p| p.id == pid),
-            )))
-        })
-        .await?;
-    let (token_id, project) = match found {
-        None => {
-            return Err(denied(AppError::Auth(
-                "That ingest token isn't valid or was revoked.".into(),
-            )));
-        }
-        Some((_, None)) => {
-            return Err(denied(AppError::Denied(format!(
+        .read(move |c| store::project_by_slug(c, &slug))
+        .await?
+        .filter(|p| p.id == token.project_id)
+        .ok_or_else(|| {
+            upload.refuse(AppError::Denied(format!(
                 "This token can't report for project {:?}.",
                 snap.project
-            ))));
-        }
-        Some((t, Some(p))) => (t, p),
-    };
+            )))
+        })?;
     if project.archived {
         return Err(AppError::Denied(
             "This project is archived and doesn't accept snapshots.".into(),
@@ -444,7 +411,7 @@ pub async fn ingest(
     let (level, findings) = state
         .db
         .call(move |c| {
-            store_snapshot(c, project.id, Some(token_id), &snap, now)?;
+            store_snapshot(c, project.id, Some(token.id), &snap, now)?;
             let nodes = load_nodes(c, project.id)?;
             Ok(engine::assess(
                 &snap,
