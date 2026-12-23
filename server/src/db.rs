@@ -143,8 +143,9 @@ struct Inner {
     writer: Arc<Lane>,
     /// `None` for an in-memory database, which only one connection can see.
     readers: Option<Arc<Lane>>,
-    /// The file.
+    /// The file, and who may read all of it now: one long read at a time.
     path: PathBuf,
+    extra: Arc<Semaphore>,
     /// Goes up after everything that may have changed something.
     writes: AtomicU64,
     /// Size of the write-ahead log at which to empty it next.
@@ -192,6 +193,26 @@ impl Inner {
 #[derive(Clone)]
 pub struct Db(Arc<Inner>);
 
+fn open_reader(path: &Path) -> AppResult<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(BUSY)?;
+    conn.pragma_update(None, "query_only", true)?;
+    Ok(conn)
+}
+
+/// See `Db::extra_reader`.
+pub struct ExtraReader {
+    conn: Connection,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl ExtraReader {
+    /// Blocks. All that `f` reads is from one moment.
+    pub fn read<R>(&self, f: impl FnOnce(&Connection) -> AppResult<R>) -> AppResult<R> {
+        f(&*self.conn.unchecked_transaction()?)
+    }
+}
+
 impl Db {
     pub fn open(path: &Path) -> AppResult<Self> {
         Self::open_with(path, Queue::default())
@@ -221,12 +242,7 @@ impl Db {
         if !in_memory {
             let cores = std::thread::available_parallelism().map_or(2, usize::from);
             let readers = (0..cores.clamp(2, 4))
-                .map(|_| {
-                    let conn = Connection::open(path)?;
-                    conn.busy_timeout(BUSY)?;
-                    conn.pragma_update(None, "query_only", true)?;
-                    Ok(conn)
-                })
+                .map(|_| open_reader(path))
                 .collect::<AppResult<Vec<_>>>()?;
             if let Some(inner) = Arc::get_mut(&mut db.0) {
                 inner.path = path.to_path_buf();
@@ -241,6 +257,7 @@ impl Db {
             writer: Lane::new(vec![conn], queue),
             readers: None,
             path: PathBuf::new(),
+            extra: Arc::new(Semaphore::new(1)),
             writes: AtomicU64::new(0),
             empty_at: AtomicU64::new(LOG_BYTES),
         }))
@@ -332,6 +349,20 @@ impl Db {
                 self.0.writer.run(gone, only_read).await
             }
         }
+    }
+
+    /// A connection of its own for one long read, so that it holds none of the
+    /// others while a client takes its time. `None` for an in-memory database.
+    pub async fn extra_reader(&self) -> AppResult<Option<ExtraReader>> {
+        if self.0.readers.is_none() {
+            return Ok(None);
+        }
+        let slot = self.0.extra.clone().try_acquire_owned();
+        let _slot = slot.map_err(|_| AppError::Busy)?;
+        let path = self.0.path.clone();
+        let conn = tokio::task::spawn_blocking(move || open_reader(&path)).await;
+        let conn = conn.map_err(|e| AppError::internal(format!("db task: {e}")))??;
+        Ok(Some(ExtraReader { conn, _slot }))
     }
 
     /// Changes whenever the data may have: what was worked out from it before

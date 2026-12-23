@@ -8,10 +8,11 @@ import { Timeline } from "./Timeline";
 
 let served: Partial<Entry>[] = [];
 let asked: string[] = [];
+let leftOut = false;
 vi.mock("../api", () => ({
   useQuery: (path: string | null) => {
     if (path?.startsWith("/entries")) asked.push(path);
-    return { data: path?.startsWith("/entries") ? served : [], loading: false };
+    return { data: path?.startsWith("/entries") ? served : [], loading: false, leftOut };
   },
 }));
 vi.mock("../context", () => ({ useApp: () => ({ withLens: (p: string) => p, can: () => false, lens: null, openNew: () => {} }) }));
@@ -50,6 +51,15 @@ describe("lists by the viewer's day", () => {
     expect(titles(<Timeline />)).toEqual(["evening", "holiday", "morning"]);
     expect(renderToStaticMarkup(<Timeline />).match(/class="timeline-day/g)).toHaveLength(2);
   });
+});
+
+it("says when the server left some of a list out", () => {
+  served = [{ id: 1, kind: "goal", title: "one", status: "on_track", parent_id: null }];
+  const says = () => [<Goals key="g" />, <Timeline key="t" />, <KindList key="k" kind="note" />].map((p) => renderToStaticMarkup(p).includes("This isn&#x27;t everything"));
+  expect(says()).toEqual([false, false, false]);
+  leftOut = true;
+  expect(says()).toEqual([true, true, true]);
+  leftOut = false;
 });
 
 it("keeps an open part of a finished goal on the Active list", () => {

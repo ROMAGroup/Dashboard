@@ -7,7 +7,7 @@ import { addDays, addMonths, dayKey, entryWhen, fmt, monthGrid, occursOn, parseD
 import type { Entry, GoogleStatus } from "../types";
 import { EntryRow } from "../components/EntryRow";
 import { PageHeader } from "../components/Page";
-import { Button, IconButton } from "../components/ui";
+import { Button, IconButton, LeftOut } from "../components/ui";
 
 const WEEKDAYS = Array.from({ length: 7 }, (_, i) =>
   new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(new Date(2026, 1, 1 + i)),
@@ -20,7 +20,7 @@ export function CalendarPage() {
   const weeks = useMemo(() => monthGrid(month), [month]);
   const first = weeks[0][0];
   const last = weeks[weeks.length - 1][6];
-  const { data } = useQuery<Entry[]>(
+  const { data, leftOut } = useQuery<Entry[]>(
     withLens(`/entries?kind=meeting,event,milestone,goal&from=${dayKey(addDays(first, -1))}&to=${dayKey(addDays(last, 1))}&sort=date&limit=1000`),
   );
   const google = useQuery<GoogleStatus>("/google").data;
@@ -60,6 +60,7 @@ export function CalendarPage() {
           </div>
         }
       />
+      <LeftOut when={leftOut} />
       <div className="cal-layout">
         <div className="cal" role="grid" aria-label={fmt.month(month)}>
           <div className="cal-row cal-head" role="row">

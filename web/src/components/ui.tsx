@@ -51,6 +51,11 @@ export function IconButton({
   );
 }
 
+/** Above a list the server cut short (`leftOut` of its query). */
+export function LeftOut({ when }: { when: boolean }) {
+  return when ? <p className="form-note" role="status">This isn't everything: there is more than fits here. Narrow it down with a filter, a search or a team.</p> : null;
+}
+
 export function Field({
   label,
   hint,

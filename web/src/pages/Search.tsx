@@ -4,7 +4,7 @@ import { useQuery } from "../api";
 import type { Entry } from "../types";
 import { EntryRow } from "../components/EntryRow";
 import { PageHeader } from "../components/Page";
-import { Empty, Skeleton } from "../components/ui";
+import { Empty, LeftOut, Skeleton } from "../components/ui";
 
 export function Search() {
   const [params, setParams] = useSearchParams();
@@ -13,7 +13,7 @@ export function Search() {
   const qs = new URLSearchParams();
   if (q) qs.set("q", q);
   if (tag) qs.set("tag", tag);
-  const { data, loading } = useQuery<Entry[]>(q || tag ? `/entries?${qs}&limit=200` : null);
+  const { data, loading, leftOut } = useQuery<Entry[]>(q || tag ? `/entries?${qs}&limit=200` : null);
   return (
     <div className="page narrow">
       <PageHeader title={tag ? `#${tag}` : "Search"} lead={tag ? "Everything with this tag." : undefined} />
@@ -34,6 +34,7 @@ export function Search() {
           }}
         />
       )}
+      <LeftOut when={leftOut} />
       {loading && (q || tag) && !data ? (
         <Skeleton rows={5} />
       ) : (data ?? []).length === 0 ? (

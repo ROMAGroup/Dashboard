@@ -215,6 +215,13 @@ owner's, so it waits for nobody. A copy is dropped as soon as anything is
 written (`db.version`), so a project made private is gone with the next
 request, and after five seconds in any case.
 
+Lists send the first 2,000 characters of each text and `body_cut`, and stop at
+their limit or 4 MB with the header `x-roma-left-out`, which the web app shows
+(`LeftOut`). An entry's parts say `children_left_out`, and a calendar feed puts
+an event on today. Opening an entry sends all of its text; saving only the
+start of a longer one is refused, marked or not. An export is written while it
+is sent, on a connection of its own, one at a time.
+
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row. Edits send
 `expected_updated_at`; a stale edit gets 409 so two people can't silently

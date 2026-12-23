@@ -12,6 +12,10 @@ export class ApiError extends Error {
   }
 }
 
+// Lists the server cut short: there is more than it sends at once.
+const cutShort = new WeakSet<object>();
+export const isCutShort = (data: unknown) => typeof data === "object" && data !== null && cutShort.has(data);
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (method !== "GET") headers["x-roma-request"] = "1";
@@ -37,6 +41,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     const msg = err || `Request failed (${res.status}).`;
     throw new ApiError(res.status, msg);
   }
+  if (data && typeof data === "object" && res.headers.has("x-roma-left-out")) cutShort.add(data);
   return data as T;
 }
 
@@ -115,6 +120,8 @@ export function useQuery<T>(path: string | null): {
   data: T | undefined;
   error: ApiError | undefined;
   loading: boolean;
+  /** The list goes on, and the server left the rest out. Say so: `LeftOut`. */
+  leftOut: boolean;
   reload: () => void;
 } {
   useSyncExternalStore(subscribe, () => generation);
@@ -132,6 +139,7 @@ export function useQuery<T>(path: string | null): {
   const slot = path ? cache.get(path) : undefined;
   return {
     data: slot?.data as T | undefined,
+    leftOut: isCutShort(slot?.data),
     error: slot?.error,
     loading: path ? (slot?.loading ?? true) : false,
     reload,

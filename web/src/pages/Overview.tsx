@@ -7,7 +7,7 @@ import { addDays, dayKey, entryWhen, fmt, occursOn, relativeDay, startOfDay } fr
 import type { Activity, Entry } from "../types";
 import { EntryRow, dueLabel } from "../components/EntryRow";
 import { PageHeader, Section } from "../components/Page";
-import { Button, Empty, Skeleton, TrendChart } from "../components/ui";
+import { Button, Empty, LeftOut, Skeleton, TrendChart } from "../components/ui";
 import { ActivityList } from "./History";
 import { fmtNum } from "../components/EntryPanel";
 import { readSeen, saveSeen, unseen } from "../lib/seen";
@@ -91,6 +91,7 @@ export function Overview({ teamId }: { teamId?: number }) {
         />
       )}
 
+      <LeftOut when={upcoming.leftOut || goals.leftOut || monitors.leftOut} />
       <div className="overview-grid">
         <div className="col-main">
           {fresh.length > 0 && (

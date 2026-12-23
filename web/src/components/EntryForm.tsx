@@ -24,6 +24,8 @@ export function entryToInput(e: Entry) {
     kind: e.kind,
     title: e.title,
     body: e.body,
+    // From a list this is only the start of the text, and saving it is refused.
+    body_cut: e.body_cut,
     date_start: e.date_start,
     date_end: e.date_end,
     all_day: e.all_day,

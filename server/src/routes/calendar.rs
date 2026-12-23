@@ -105,6 +105,7 @@ pub async fn entry_ics(
                 &name,
                 &host,
                 std::slice::from_ref(&e),
+                false,
                 &now(),
             )))
         })
@@ -155,7 +156,7 @@ pub async fn feed(
             let from = (chrono::Utc::now() - chrono::Duration::days(90))
                 .format("%Y-%m-%d")
                 .to_string();
-            let entries = query_entries(
+            let (entries, more) = query_entries(
                 conn,
                 &user,
                 &ListQuery {
@@ -166,7 +167,13 @@ pub async fn feed(
                     ..Default::default()
                 },
             )?;
-            Ok(Some(crate::ics::calendar(&name, &host, &entries, &now())))
+            Ok(Some(crate::ics::calendar(
+                &name,
+                &host,
+                &entries,
+                more,
+                &now(),
+            )))
         })
         .await?;
     Ok(match body {

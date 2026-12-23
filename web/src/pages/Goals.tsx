@@ -6,7 +6,7 @@ import type { Entry } from "../types";
 import { EntryRow } from "../components/EntryRow";
 import { Segmented } from "../components/inputs";
 import { PageHeader, Section } from "../components/Page";
-import { Button, Empty, Skeleton } from "../components/ui";
+import { Button, Empty, LeftOut, Skeleton } from "../components/ui";
 
 const GROUPS: { status: string[]; title: string }[] = [
   { status: ["off_track", "at_risk"], title: "Needs attention" },
@@ -46,7 +46,7 @@ export function goalTree(goals: Entry[], withDone: boolean): GoalNode[] {
 export function Goals() {
   const { withLens, openNew, can, lens } = useApp();
   const [show, setShow] = useState<"active" | "all">("active");
-  const { data, loading } = useQuery<Entry[]>(withLens("/entries?kind=goal&sort=date"));
+  const { data, loading, leftOut } = useQuery<Entry[]>(withLens("/entries?kind=goal&sort=date"));
   const goals = data ?? [];
   const top = goalTree(goals, show === "all");
 
@@ -81,6 +81,7 @@ export function Goals() {
           </>
         }
       />
+      <LeftOut when={leftOut} />
       {loading && !data ? (
         <Skeleton rows={6} />
       ) : goals.length === 0 ? (

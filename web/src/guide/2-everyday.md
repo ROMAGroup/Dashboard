@@ -28,6 +28,8 @@ Click the search box at the top, or press **Ctrl K** (**Cmd K** on a Mac) or **/
 
 ![Searching](../../public/guide/search.png)
 
+A list shows as much as fits on one page. If there is more, it says so at the top: narrow it down with a filter, a search or a team.
+
 ## See what's coming
 
 **Timeline** shows milestones, meetings, events and goal deadlines in order, past and future.

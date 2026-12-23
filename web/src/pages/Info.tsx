@@ -6,7 +6,7 @@ import { fmt } from "../lib/dates";
 import type { Entry, FieldDef, InfoType } from "../types";
 import { fmtNum } from "../components/EntryPanel";
 import { PageHeader } from "../components/Page";
-import { Button, Empty, Skeleton } from "../components/ui";
+import { Button, Empty, LeftOut, Skeleton } from "../components/ui";
 
 function cell(f: FieldDef, v: unknown, userName: (id: number) => string): React.ReactNode {
   if (v === undefined || v === null || v === "") return <span className="muted">–</span>;
@@ -41,7 +41,7 @@ export function InfoPage() {
   const types = useQuery<InfoType[]>("/info-types");
   const list = types.data ?? [];
   const current = list.find((t) => String(t.id) === typeId) ?? list[0];
-  const { data, loading } = useQuery<Entry[]>(current ? withLens(`/entries?kind=info&info_type=${current.id}&sort=title`) : null);
+  const { data, loading, leftOut } = useQuery<Entry[]>(current ? withLens(`/entries?kind=info&info_type=${current.id}&sort=title`) : null);
 
   if (types.loading && !types.data) return <div className="page"><Skeleton rows={6} /></div>;
 
@@ -88,6 +88,7 @@ export function InfoPage() {
           </Link>
         ))}
       </nav>
+      <LeftOut when={leftOut} />
       {loading && !data ? (
         <Skeleton rows={5} />
       ) : (data ?? []).length === 0 ? (

@@ -8,7 +8,7 @@ import type { Entry, Kind } from "../types";
 import { EntryRow } from "../components/EntryRow";
 import { Segmented } from "../components/inputs";
 import { PageHeader } from "../components/Page";
-import { Empty, Skeleton } from "../components/ui";
+import { Empty, LeftOut, Skeleton } from "../components/ui";
 
 const TIMELINE_KINDS: Kind[] = ["milestone", "meeting", "event", "goal"];
 
@@ -19,7 +19,7 @@ export function Timeline() {
   const today = startOfDay(new Date());
   const from = range === "upcoming" ? today : addDays(today, -183);
   const to = range === "upcoming" ? addDays(today, 366) : addDays(today, -1);
-  const { data, loading } = useQuery<Entry[]>(
+  const { data, loading, leftOut } = useQuery<Entry[]>(
     kinds.length ? withLens(`/entries?kind=${kinds.join(",")}${dayParams(from, to)}&sort=${range === "upcoming" ? "date" : "-date"}&limit=1000`) : null,
   );
 
@@ -71,6 +71,7 @@ export function Timeline() {
           </button>
         ))}
       </div>
+      <LeftOut when={leftOut} />
       {loading && !data ? (
         <Skeleton rows={8} />
       ) : months.length === 0 ? (
