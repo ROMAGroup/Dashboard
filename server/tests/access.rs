@@ -972,9 +972,13 @@ async fn a_deactivated_account_has_no_way_in() {
     assert_eq!(me(&kit).await, StatusCode::UNAUTHORIZED);
     s.set_up("PUT", &user, off).await;
     s.link_is_dead(&reset).await;
-    // Coming back brings the old password back, not one set in between.
+    let make = format!("/api/users/{}/reset-link", kit.id);
+    let r = s.send(Some(&s.admin), "POST", &make, json!({})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    // Coming back brings the old password back, and no link from before.
     let on = json!({ "name": "Kit", "role": "kit-role", "disabled": false });
     s.set_up("PUT", &user, on).await;
+    s.link_is_dead(&reset).await;
     assert_eq!(s.sign_in("Kit", PW).await.status, StatusCode::OK);
 }
 

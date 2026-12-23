@@ -455,7 +455,7 @@ function People() {
                   <td className="actions-cell">
                     {u.id !== me.id && roles.some((r) => r.key === u.role && grantable(r)) && (
                       <>
-                        {seatsPassable(me, u, positions) && (
+                        {!u.disabled && seatsPassable(me, u, positions) && (
                           <Button
                             size="sm"
                             variant="ghost"
