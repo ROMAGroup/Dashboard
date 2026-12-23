@@ -14,6 +14,7 @@ on:
     paths:
       - "web/src/**"
       - "web/scripts/guide-shots.mjs"
+      - "web/scripts/same-picture.mjs"
       - "scripts/guide-shots.sh"
       - "scripts/fixed-clock.rs"
       - "server/src/seed.rs"
