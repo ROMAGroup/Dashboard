@@ -47,7 +47,9 @@ dashboard.example.com {
     reverse_proxy 127.0.0.1:8080
 }
 ```
-Then set `DASHBOARD_TRUST_PROXY=true` (Caddy sets `X-Forwarded-For`).
+Then set `DASHBOARD_TRUST_PROXY=true` (Caddy sets `X-Forwarded-For`), and keep
+the app on `127.0.0.1`: someone who reaches it past the proxy could make up
+their address and escape the limits.
 
 ## First run
 Start the service and read the log (`journalctl -u roma-dashboard`). It prints a

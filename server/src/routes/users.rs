@@ -133,7 +133,7 @@ pub async fn update(
                 if id != user.id {
                     ensure_can_seat_all(&tx, &user, id)?;
                 }
-                tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+                auth::sign_out_everywhere(&tx, id)?;
                 // For good: a reset link made before must not work again when
                 // the account comes back.
                 tx.execute(

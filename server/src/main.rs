@@ -65,6 +65,11 @@ async fn serve(config: Config) {
             "DASHBOARD_COOKIE_SECURE is off. Only do this for local development over plain HTTP."
         );
     }
+    if config.trust_proxy && !config.bind.ip().is_loopback() {
+        tracing::warn!(
+            "DASHBOARD_TRUST_PROXY is on and the app listens beyond this machine. Whoever reaches it without your proxy can make up their address and escape the limits."
+        );
+    }
     let bind = config.bind;
     let state = AppState::new(config).unwrap_or_else(|e| fail(&format!("startup failed: {e}")));
     if let Some(code) = state.current_setup_code() {
@@ -85,6 +90,7 @@ async fn serve(config: Config) {
                 .call(move |c| {
                     let n = db::now();
                     c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [&n])?;
+                    c.execute("DELETE FROM known_places WHERE expires_at <= ?1", [&n])?;
                     c.execute(
                         "DELETE FROM invites WHERE used_at IS NULL AND expires_at <= ?1",
                         [&n],

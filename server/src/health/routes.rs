@@ -690,9 +690,7 @@ pub async fn ingest(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Response> {
-    let ip = auth::client_ip(&headers, Some(peer.ip()), state.config.trust_proxy)
-        .map(|i| i.to_string())
-        .unwrap_or_default();
+    let ip = auth::client_network(&headers, peer, state.config.trust_proxy);
     let fail_key = format!("authfail:{ip}");
     if !state
         .ingest_limiter

@@ -12,6 +12,7 @@ pub mod google;
 pub mod health;
 pub mod ics;
 pub mod model;
+pub mod passwords;
 pub mod routes;
 pub mod security;
 pub mod seed;
@@ -37,6 +38,7 @@ pub struct AppState {
     pub db: Db,
     pub config: Arc<Config>,
     pub limiter: Arc<LoginLimiter>,
+    pub passwords: Arc<passwords::PasswordWork>,
     /// First-run setup code; `None` once any account exists.
     pub setup_code: Arc<Mutex<Option<String>>>,
     pub http: reqwest::Client,
@@ -77,6 +79,7 @@ impl AppState {
             ingest_limiter: Arc::new(health::routes::RateLimiter::default()),
             config: Arc::new(config),
             limiter: Arc::new(LoginLimiter::default()),
+            passwords: Arc::default(),
             setup_code: Arc::new(Mutex::new(setup_code)),
             http,
             google: Arc::default(),

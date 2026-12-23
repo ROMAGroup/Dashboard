@@ -1,21 +1,23 @@
 //! First-run setup, sign-in, sign-out, invites and the signed-in user's account.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::HeaderMap;
+use axum::response::Response;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::AppState;
 use crate::activity::{self, Act};
-use crate::auth::{self, CurrentUser};
+use crate::auth::{self, CurrentUser, Place};
 use crate::crypto;
 use crate::db::now;
 use crate::error::{AppError, AppResult};
+use crate::passwords::Who;
 use crate::routes::users;
 
 pub fn normalize_email(email: &str) -> AppResult<String> {
@@ -43,18 +45,6 @@ pub fn clean_name(name: &str) -> AppResult<String> {
     Ok(n.to_string())
 }
 
-fn user_agent(headers: &HeaderMap) -> String {
-    headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string()
-}
-
-fn with_cookie(cookie: String, body: serde_json::Value) -> Response {
-    ([(header::SET_COOKIE, cookie)], Json(body)).into_response()
-}
-
 pub async fn setup_status(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({ "needs_setup": state.current_setup_code().is_some() }))
 }
@@ -71,6 +61,7 @@ pub struct SetupInput {
 /// so whoever can reach the page first cannot claim the studio.
 pub async fn setup(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(input): Json<SetupInput>,
 ) -> AppResult<Response> {
@@ -84,9 +75,9 @@ pub async fn setup(
     let email = normalize_email(&input.email)?;
     let name = clean_name(&input.name)?;
     crypto::validate_password(&input.password)?;
-    let hash = crypto::hash_password(&input.password)?;
-    let ua = user_agent(&headers);
-    let token = state
+    let hash = state.passwords.hash(input.password).await?;
+    let from = auth::Visitor::new(&state, &headers, peer);
+    let session = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
@@ -100,16 +91,13 @@ pub async fn setup(
             )?;
             let id = tx.last_insert_rowid();
             activity::log(&tx, Some(id), Act::admin("account.created", &name, "First admin set up the dashboard".into()))?;
-            let token = auth::create_session(&tx, id, &ua)?;
+            let session = auth::sign_in(&tx, id, &from)?;
             tx.commit()?;
-            Ok(token)
+            Ok(session)
         })
         .await?;
     *state.setup_code.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    Ok(with_cookie(
-        auth::session_cookie(&state, &token),
-        json!({ "ok": true }),
-    ))
+    Ok(auth::signed_in(&state, session))
 }
 
 #[derive(Deserialize)]
@@ -126,52 +114,65 @@ pub async fn login(
 ) -> AppResult<Response> {
     let email = input.email.trim().to_lowercase();
     let ip = auth::client_ip(&headers, Some(peer.ip()), state.config.trust_proxy);
-    state.limiter.check(ip, &email)?;
-    let ua = user_agent(&headers);
-    let email2 = email.clone();
-    let result = state
+    let from = Arc::new(auth::Visitor::new(&state, &headers, peer));
+    let (typed, visitor) = (email.clone(), from.clone());
+    let (account, place) = state
         .db
         .call(move |conn| {
-            let row = conn
+            let account: Option<(i64, String)> = conn
                 .query_row(
-                    "SELECT id, password_hash, disabled FROM users WHERE email = ?1",
-                    [&email2],
-                    |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, bool>(2)?,
-                        ))
-                    },
+                    "SELECT id, password_hash FROM users WHERE email = ?1 AND disabled = 0",
+                    [&typed],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            match row {
-                Some((id, hash, false)) if crypto::verify_password(&input.password, &hash) => {
-                    Ok(Some(auth::create_session(conn, id, &ua)?))
-                }
-                Some(_) => Ok(None),
-                None => {
-                    crypto::burn_password_check(&input.password);
-                    Ok(None)
-                }
-            }
+            let place = match &account {
+                Some((id, _)) => auth::find_place(conn, *id, &visitor)?,
+                None => Place::Unknown,
+            };
+            Ok((account, place))
         })
         .await?;
-    match result {
-        Some(token) => {
-            state.limiter.succeed(&email);
-            Ok(with_cookie(
-                auth::session_cookie(&state, &token),
-                json!({ "ok": true }),
-            ))
+    // Before the password is looked at, or many at once would all be let
+    // through before the first one counts.
+    let attempt = state.limiter.attempt(ip, &email, &place)?;
+    let who = match place {
+        Place::Unknown => Who::Stranger,
+        _ => Who::Known,
+    };
+    // Not on the database connection: everyone else would wait for the hash.
+    let stored = account.as_ref().map(|(_, hash)| hash.clone());
+    let right = match state.passwords.verify(who, input.password, stored).await {
+        Err(AppError::Busy) => {
+            attempt.not_checked();
+            return Err(AppError::Busy);
         }
-        None => {
-            state.limiter.fail(ip, &email);
-            Err(AppError::BadRequest(
-                "That email and password don't match an active account.".into(),
-            ))
-        }
-    }
+        other => other?,
+    };
+    let wrong =
+        || AppError::BadRequest("That email and password don't match an active account.".into());
+    let (id, hash) = account.filter(|_| right).ok_or_else(wrong)?;
+    let session = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            // The account may have changed while the password was checked.
+            let same: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND password_hash = ?2 AND disabled = 0)",
+                params![id, hash],
+                |r| r.get(0),
+            )?;
+            if !same {
+                return Ok(None);
+            }
+            let session = auth::sign_in(&tx, id, &from)?;
+            tx.commit()?;
+            Ok(Some(session))
+        })
+        .await?
+        .ok_or_else(wrong)?;
+    attempt.signed_in();
+    Ok(auth::signed_in(&state, session))
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
@@ -185,10 +186,7 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> AppRes
             })
             .await?;
     }
-    Ok(with_cookie(
-        auth::clear_cookie(&state),
-        json!({ "ok": true }),
-    ))
+    Ok(auth::signed_out(&state, false))
 }
 
 pub async fn me(user: CurrentUser) -> Json<CurrentUser> {
@@ -232,29 +230,51 @@ pub struct ChangePassword {
 pub async fn change_password(
     State(state): State<AppState>,
     user: CurrentUser,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(input): Json<ChangePassword>,
 ) -> AppResult<Response> {
     crypto::validate_password(&input.new)?;
-    let new_hash = crypto::hash_password(&input.new)?;
-    let ua = user_agent(&headers);
-    let token = state
+    let from = auth::Visitor::new(&state, &headers, peer);
+    // A stolen session must not be a way to guess the password.
+    let attempt = state.limiter.attempt_current(user.id)?;
+    let wrong = || AppError::bad("Your current password is not right.");
+    let old_hash: String = state
         .db
         .call(move |conn| {
-            let hash: String = conn.query_row(
+            Ok(conn.query_row(
                 "SELECT password_hash FROM users WHERE id = ?1",
                 [user.id],
                 |r| r.get(0),
-            )?;
-            if !crypto::verify_password(&input.current, &hash) {
-                return Err(AppError::bad("Your current password is not right."));
-            }
+            )?)
+        })
+        .await?;
+    let checked = state
+        .passwords
+        .verify(Who::Known, input.current, Some(old_hash.clone()))
+        .await;
+    match checked {
+        Ok(true) => attempt.right(),
+        Ok(false) => return Err(wrong()),
+        Err(e) => {
+            attempt.not_checked();
+            return Err(e);
+        }
+    }
+    let new_hash = state.passwords.hash(input.new).await?;
+    let session = state
+        .db
+        .call(move |conn| {
             let tx = conn.transaction()?;
-            tx.execute(
-                "UPDATE users SET password_hash = ?1 WHERE id = ?2",
-                params![new_hash, user.id],
+            // Only over the password that was checked.
+            let changed = tx.execute(
+                "UPDATE users SET password_hash = ?1 WHERE id = ?2 AND password_hash = ?3",
+                params![new_hash, user.id, old_hash],
             )?;
-            tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user.id])?;
+            if changed == 0 {
+                return Err(wrong());
+            }
+            auth::sign_out_everywhere(&tx, user.id)?;
             activity::log(
                 &tx,
                 Some(user.id),
@@ -264,15 +284,12 @@ pub async fn change_password(
                     "Changed their password".into(),
                 ),
             )?;
-            let token = auth::create_session(&tx, user.id, &ua)?;
+            let session = auth::sign_in(&tx, user.id, &from)?;
             tx.commit()?;
-            Ok(token)
+            Ok(session)
         })
         .await?;
-    Ok(with_cookie(
-        auth::session_cookie(&state, &token),
-        json!({ "ok": true }),
-    ))
+    Ok(auth::signed_in(&state, session))
 }
 
 pub async fn sign_out_everywhere(
@@ -282,14 +299,12 @@ pub async fn sign_out_everywhere(
     state
         .db
         .call(move |conn| {
-            conn.execute("DELETE FROM sessions WHERE user_id = ?1", [user.id])?;
-            Ok(())
+            let tx = conn.transaction()?;
+            auth::sign_out_everywhere(&tx, user.id)?;
+            Ok(tx.commit()?)
         })
         .await?;
-    Ok(with_cookie(
-        auth::clear_cookie(&state),
-        json!({ "ok": true }),
-    ))
+    Ok(auth::signed_out(&state, true))
 }
 
 #[derive(Deserialize)]
@@ -393,6 +408,7 @@ pub struct AcceptInput {
 
 pub async fn accept_invite(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(input): Json<AcceptInput>,
 ) -> AppResult<Response> {
@@ -404,9 +420,9 @@ pub async fn accept_invite(
         .call(move |conn| usable_invite(conn, &token).map(|_| ()))
         .await?;
     crypto::validate_password(&input.password)?;
-    let hash = crypto::hash_password(&input.password)?;
-    let ua = user_agent(&headers);
-    let token = state
+    let hash = state.passwords.hash(input.password).await?;
+    let from = auth::Visitor::new(&state, &headers, peer);
+    let session = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
@@ -414,7 +430,7 @@ pub async fn accept_invite(
             let n = now();
             let user_id = if let Some(uid) = inv.reset_user_id {
                 tx.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![hash, uid])?;
-                tx.execute("DELETE FROM sessions WHERE user_id = ?1", [uid])?;
+                auth::sign_out_everywhere(&tx, uid)?;
                 let name: String = tx.query_row("SELECT name FROM users WHERE id = ?1", [uid], |r| r.get(0))?;
                 activity::log(&tx, Some(uid), Act::admin("account.reset", &name, "Reset their password from a reset link".into()))?;
                 uid
@@ -438,15 +454,12 @@ pub async fn accept_invite(
                 uid
             };
             tx.execute("UPDATE invites SET used_at = ?1, used_by = ?2 WHERE id = ?3", params![n, user_id, inv.id])?;
-            let token = auth::create_session(&tx, user_id, &ua)?;
+            let session = auth::sign_in(&tx, user_id, &from)?;
             tx.commit()?;
-            Ok(token)
+            Ok(session)
         })
         .await?;
-    Ok(with_cookie(
-        auth::session_cookie(&state, &token),
-        json!({ "ok": true }),
-    ))
+    Ok(auth::signed_in(&state, session))
 }
 
 #[cfg(test)]

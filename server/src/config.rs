@@ -249,6 +249,14 @@ impl Config {
         }
     }
 
+    pub fn device_cookie_name(&self) -> &'static str {
+        if self.cookie_secure {
+            "__Host-roma_device"
+        } else {
+            "roma_device"
+        }
+    }
+
     /// A config for tests: in-memory friendly, no Google, insecure cookies.
     pub fn for_tests() -> Self {
         Config {

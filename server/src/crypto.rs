@@ -75,7 +75,15 @@ pub fn hash_password(pw: &str) -> AppResult<String> {
         .map_err(|e| AppError::internal(format!("hash: {e}")))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Password checks this thread has done.
+    pub static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn verify_password(pw: &str, hash: &str) -> bool {
+    #[cfg(test)]
+    CHECKS.set(CHECKS.get() + 1);
     Argon2::default()
         .verify_password(pw.as_bytes(), hash)
         .is_ok()

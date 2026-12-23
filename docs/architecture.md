@@ -144,6 +144,35 @@ not a record visibility and stays text.
 - Team views ("lenses"): entries assigned to the team, plus entries tagged with
   any tag the team follows. A lens filters; it never grants access.
 
+## Signing in under attack
+`auth::LoginLimiter` counts an attempt before its password is checked and
+takes it back only when the password was right, so many at once get no extra
+tries. The counts live in memory and cover 15 minutes:
+
+| Counted per | Most |
+|---|---|
+| account and network (an IPv4 address or an IPv6 /64) | 8 |
+| network, over all accounts | 20 |
+| account and IPv6 /48, which one customer may have to themselves | 24 |
+| IPv6 /48, over all accounts | 60 |
+| account, from everywhere | 100 |
+
+Signing in by any way (setup, an invite, a reset link, a password) makes the
+browser and its network known to that account (`known_places`, hashes only).
+A known browser carries a random cookie, stays known for 180 days and has a
+count of its own: 8, and no other limit. A known network, for 14 days, skips
+the last three rows. So strangers can't lock someone out where they signed in
+before, also after a restart. **They can keep a new browser on a new network
+out**, for as long as they keep 100 tries per 15 minutes coming from at least
+five customers' networks. Changing or resetting the password, signing out
+everywhere and deactivating the account forget every place.
+
+`passwords::PasswordWork` hashes at most four at a time (half the cores) off
+the database connection. 32 may wait, for five seconds at most; past that the
+answer is 503 with `Retry-After`. Known places have a second 32, so strangers
+can't fill the queue for them. An attempt told to come back doesn't count for
+the account, only for the network it came from.
+
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row. Edits send
 `expected_updated_at`; a stale edit gets 409 so two people can't silently

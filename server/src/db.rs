@@ -20,6 +20,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (9, include_str!("../migrations/0009_sourcecontrol.sql")),
     (10, include_str!("../migrations/0010_move_motions.sql")),
     (11, include_str!("../migrations/0011_google_events.sql")),
+    (12, include_str!("../migrations/0012_known_places.sql")),
 ];
 
 #[derive(Clone)]
