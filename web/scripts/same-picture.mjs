@@ -11,7 +11,8 @@ const PIXELS = 100;
 
 /** A picture's size and raw bytes. Knows what Playwright writes: 8-bit RGB or RGBA, not interlaced. */
 function pixels(png) {
-  if (png.toString("latin1", 1, 4) !== "PNG") throw new Error("not a PNG");
+  const whole = png.toString("latin1", 0, 8) === "\x89PNG\r\n\x1a\n" && png.toString("latin1", png.length - 8, png.length - 4) === "IEND";
+  if (!whole) throw new Error("not a whole PNG");
   let width = 0, height = 0, channels = 0;
   const parts = [];
   for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {

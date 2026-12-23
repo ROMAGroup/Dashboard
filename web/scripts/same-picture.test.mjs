@@ -37,6 +37,10 @@ describe("looksSame", () => {
   it("reads every way a PNG stores a line", () => {
     for (const f of [0, 1, 2, 3, 4]) expect(looksSame(png(rows), png(rows, rows.map(() => f))), `filter ${f}`).toBe(true);
   });
+  it("breaks a tie between neighbours the way PNG says", () => {
+    const tie = [[10, 10, 10, 0, 0, 0], [15, 15, 15, 7, 7, 7]];
+    expect(looksSame(png(tie), png(tie, [0, 4]))).toBe(true);
+  });
   it("overlooks a small step in either direction, and no more, in the last pixel too", () => {
     for (const by of [1, -1, 8, -8]) expect(looksSame(png(rows), png(with1(by))), `${by}`).toBe(true);
     for (const by of [9, -9, 40]) expect(looksSame(png(rows), png(with1(by))), `${by}`).toBe(false);
@@ -50,8 +54,13 @@ describe("looksSame", () => {
     const flat = (w, h) => png(Array.from({ length: h }, () => Array(w * 3).fill(9)));
     expect(looksSame(flat(4, 2), flat(2, 4))).toBe(false);
     expect(looksSame(flat(4, 2), flat(4, 3))).toBe(false);
+    expect(looksSame(flat(4, 2), flat(5, 2))).toBe(false);
   });
   it("takes the new picture when the old one can't be read", () => {
+    const noStart = png(rows);
+    noStart[0] = 0;
+    expect(looksSame(noStart, png(rows))).toBe(false);
+    expect(looksSame(png(rows).subarray(0, -12), png(rows))).toBe(false);
     expect(looksSame(Buffer.from("not a picture"), png(rows))).toBe(false);
     expect(looksSame(png(rows).subarray(0, 60), png(rows))).toBe(false);
   });
