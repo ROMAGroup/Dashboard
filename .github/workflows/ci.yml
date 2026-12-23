@@ -53,8 +53,9 @@ jobs:
             echo "Not a pull request: run everything."
             exit 0
           fi
-          # A renamed file counts under its old name too.
-          changed="$(git diff --name-only --no-renames "$BASE"...HEAD)"
+          # A renamed file counts under its old name too, and a name with an
+          # accent in it is listed as it is, not in quotes.
+          changed="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE"...HEAD)"
           echo "$changed"
           touched() { if grep -qE "$1" <<<"$changed"; then echo true; else echo false; fi; }
           # The server builds health-report from crates/; both read workflows.
@@ -190,7 +191,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          changed="$(git diff --name-only "$BASE"...HEAD)"
+          changed="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE"...HEAD)"
           ui="$(grep -E '^web/src/(pages|components)/|^web/src/App\.tsx$' <<<"$changed" | grep -vE '\.test\.tsx?$' || true)"
           guide="$(grep -E '^web/src/guide/|^web/public/guide/' <<<"$changed" || true)"
           if [ -n "$ui" ] && [ -z "$guide" ]; then
