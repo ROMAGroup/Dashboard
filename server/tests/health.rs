@@ -1385,3 +1385,32 @@ async fn changing_ipv6_networks_gets_no_more_answers() {
         assert_ne!(neighbour, StatusCode::TOO_MANY_REQUESTS, "{path}");
     }
 }
+
+/// Uploads refused to one network say nothing about the next one, which may
+/// be another customer's: it isn't refused before its token is looked at.
+#[tokio::test]
+async fn a_neighbours_refused_uploads_are_its_own() {
+    let mut cfg = Config::for_tests();
+    cfg.trust_proxy = true;
+    cfg.health.agent_scores_repo = Some("studio/engine".into());
+    let app = router(AppState::new(cfg).unwrap());
+    let cookie = admin(&app).await;
+    let token = setup_project(&app, &cookie, "engine", "public").await;
+    let mut rep = report("engine", &sha('a'), "1", 0, "2026-11-01T10:00:00Z");
+    rep["generated_at"] = json!(chrono::Utc::now().to_rfc3339());
+    let upload = async |path: &str, from: &str, token: &str| {
+        let token = format!("Bearer {token}");
+        let headers = [("x-forwarded-for", from), ("authorization", &token)];
+        let sent = send(&app, "POST", path, &headers, Some(rep.to_string()));
+        sent.await.status
+    };
+    let (one, next) = ("2001:db8:1:1::1", "2001:db8:1:2::1");
+    for path in ["/v1/ingest", "/v1/sourcecontrol", "/v1/agent-scores"] {
+        for _ in 0..30 {
+            upload(path, one, "made-up").await;
+        }
+        assert_eq!(upload(path, one, "made-up").await, 429, "{path}");
+        assert_eq!(upload(path, next, "made-up").await, 401, "{path}");
+    }
+    assert_eq!(upload("/v1/ingest", next, &token).await, 201);
+}

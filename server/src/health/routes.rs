@@ -124,7 +124,7 @@ impl FromRequestParts<AppState> for Viewer {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let network = match parts.extensions.get::<ConnectInfo<SocketAddr>>() {
             Some(ConnectInfo(a)) => {
-                auth::client_network(&parts.headers, *a, state.config.trust_proxy)
+                auth::visitor_network(&parts.headers, *a, state.config.trust_proxy)
             }
             None => String::new(),
         };

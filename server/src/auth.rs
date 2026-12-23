@@ -742,9 +742,17 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -
     peer
 }
 
-/// `client_ip` as the network that requests are counted under: all that one
-/// customer may have, or changing addresses would get round every limit.
+/// `client_ip` as the network that uploads are counted under. Not all that
+/// one customer may have: refusals count here, and a neighbour's shouldn't.
 pub fn client_network(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> String {
+    client_ip(headers, Some(peer.ip()), trust_proxy)
+        .map(network)
+        .unwrap_or_default()
+}
+
+/// The same for visitors who aren't signed in: all that one customer may
+/// have, or changing addresses would get round their limit.
+pub fn visitor_network(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> String {
     client_ip(headers, Some(peer.ip()), trust_proxy)
         .map(wide_network)
         .unwrap_or_default()
@@ -952,7 +960,7 @@ mod tests {
         assert_ne!(net("2001:db8:1:1::1"), net("2001:db8:1:2::1"));
         assert_eq!(net("::ffff:192.0.2.1"), net("192.0.2.1"));
         assert_ne!(net("192.0.2.1"), net("192.0.2.2"));
-        // For uploads and public pages too.
+        // For uploads too.
         let peer = "127.0.0.1:1".parse().unwrap();
         let [one, two] = ["2001:db8:1:1::1", "2001:db8:1:1:ffff::9"].map(|from| {
             let mut h = HeaderMap::new();
