@@ -60,15 +60,19 @@ describe("diffMarkdown", () => {
       expect(diffMarkdown(a, b).some((p) => p.kind !== "same"), `${a} / ${b}`).toBe(true);
   });
   it("reads a long run of backticks once, not once per backtick", () => {
+    // The fastest of five: other programs can only make a call slower.
     const time = (n: number) => {
       const text = "`".repeat(n);
-      const start = performance.now();
-      for (let i = 0; i < 5; i++) diffMarkdown(text, text);
-      return performance.now() - start;
+      const calls = Array.from({ length: 5 }, () => {
+        const start = performance.now();
+        diffMarkdown(text, text);
+        return performance.now() - start;
+      });
+      return Math.min(...calls);
     };
     time(4_000);
     // Eight times the text: about 8 times the work, not 64.
-    expect(time(32_000)).toBeLessThan(25 * Math.max(time(4_000), 1));
+    expect(time(32_000)).toBeLessThan(25 * Math.max(time(4_000), 0.2));
   });
   it("loses no text on either side", () => {
     const before = "**One** two\n\n- three **four five** six `**x**`\n- **seven**";

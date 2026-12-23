@@ -4,14 +4,16 @@
 // them by name (web/public/guide/<name>.png).
 //
 // Needs: GUIDE_URL (the demo server), GUIDE_EMAIL, GUIDE_PASSWORD.
-// Optional: GUIDE_BROWSER (chromium, firefox or webkit) and GUIDE_OUT (where
-// the pictures go). CI's guide-pictures job uses both to open every page in
-// all three browsers before a merge.
+// Optional: GUIDE_NOW (the date the browser shows; the script gives the demo
+// server the same one), GUIDE_BROWSER (chromium, firefox or webkit) and
+// GUIDE_OUT (where the pictures go). CI's guide-pictures job uses the last two
+// to open every page in all three browsers before a merge.
 //
 // Fails when a page crashes or logs an error, or a desktop table is cut off.
 
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { chromium, devices, firefox, webkit } from "playwright";
+import { looksSame } from "./same-picture.mjs";
 
 const BASE = process.env.GUIDE_URL ?? "http://localhost:8080";
 const OUT = process.env.GUIDE_OUT
@@ -194,7 +196,10 @@ for (const scheme of ["light"]) {
       ...(phone ? phoneDevice : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }),
       colorScheme: scheme,
       reducedMotion: "reduce",
+      timezoneId: "UTC",
     });
+    // Only the date stands still; timers keep running.
+    if (process.env.GUIDE_NOW) await ctx.clock.setFixedTime(new Date(process.env.GUIDE_NOW));
     const p = await ctx.newPage();
     p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
     p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));
@@ -202,8 +207,11 @@ for (const scheme of ["light"]) {
     for (const s of shots) {
       await s.run(p);
       const path = `${OUT}${s.name}${scheme === "dark" ? ".dark" : ""}.png`;
-      const opts = { path, animations: "disabled", caret: "hide" };
-      await (s.element ? p.locator(s.element).first().screenshot(opts) : p.screenshot({ ...opts, clip: s.clip }));
+      const opts = { animations: "disabled", caret: "hide" };
+      const taken = await (s.element ? p.locator(s.element).first().screenshot(opts) : p.screenshot({ ...opts, clip: s.clip }));
+      const before = await readFile(path).catch(() => Buffer.alloc(0));
+      const same = looksSame(before, taken);
+      if (!same) await writeFile(path, taken);
       pictures++;
       if (!phone) {
         // The picture's width, then the narrowest that still shows every column.
@@ -214,7 +222,7 @@ for (const scheme of ["light"]) {
         await p.setViewportSize({ width: 1280, height: 800 });
       }
       if (s.after) await s.after(p);
-      console.log(`${ENGINE}: wrote`, process.env.GUIDE_OUT ? path : path.replace(OUT, "web/public/guide/"));
+      console.log(`${ENGINE}: ${same ? "same as before:" : "wrote"}`, process.env.GUIDE_OUT ? path : path.replace(OUT, "web/public/guide/"));
     }
     await ctx.close();
   }

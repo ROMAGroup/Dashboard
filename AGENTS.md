@@ -99,7 +99,10 @@ Write for someone on their first day: plain words, no code terms ("the panel on
 the right", not "drawer"), basics first, a picture where it shows more.
 CI checks the pictures and fails a PR that changes pages or components without
 the guide; the label `guide not needed` is for when nothing visible changed.
-After a merge a workflow retakes every picture and pushes
+The script takes them at a fixed date (its `now`) on Linux, so a picture that
+changed means the app or the demo data did; pictures taken on another system
+show that day's date, so don't commit those.
+After a merge a workflow retakes every picture and, if any changed, pushes
 `bot/guide-screenshots`. Actions may not open pull requests here, so open that
 one yourself, then review and merge it like any other.
 
