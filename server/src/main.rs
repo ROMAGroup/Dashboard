@@ -2,7 +2,8 @@ use std::io::Read;
 use std::time::Duration;
 
 use dashboard_server::config::Config;
-use dashboard_server::{AppState, crypto, db, router, serve};
+use dashboard_server::error::AppError;
+use dashboard_server::{AppState, backup, crypto, db, router, serve};
 use rusqlite::params;
 
 const USAGE: &str = "dashboard-server: the ROMA Dashboard server
@@ -12,6 +13,13 @@ USAGE:
     dashboard-server create-admin     Create an admin account. Reads ADMIN_EMAIL,
                                       ADMIN_NAME and the password from stdin.
     dashboard-server seed-demo        Fill an EMPTY database with fake sample data
+    dashboard-server backup <to>      Copy the database into a new file, or into
+                                      a folder under a dated name. Safe while
+                                      the server runs.
+    dashboard-server restore --check <file>
+                                      Read all of a copy and say what it holds
+    dashboard-server restore <file>   Put a copy in place. Needs the server
+                                      stopped and the old database moved away.
     dashboard-server gen-key          Print a new random DASHBOARD_SECRET_KEY
 
 Configuration is read from environment variables, then from dashboard.env next
@@ -43,7 +51,32 @@ async fn main() {
         "serve" => run(config).await,
         "create-admin" => create_admin(config),
         "seed-demo" => seed_demo(config),
+        "backup" | "restore" => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            copies(&config, &cmd, &args);
+        }
         other => fail(&format!("unknown command {other:?}\n\n{USAGE}")),
+    }
+}
+
+fn copies(config: &Config, cmd: &str, args: &[&str]) {
+    let done = match (cmd, args) {
+        ("backup", [to]) => backup::backup(&config.database_path, to.as_ref())
+            .map(|(file, r)| format!("Copied and read back: {}\n{r}", file.display())),
+        ("restore", ["--check", file]) => {
+            backup::check(file.as_ref()).map(|r| format!("This copy is whole.\n{r}"))
+        }
+        ("restore", [file]) if !file.starts_with('-') => {
+            let to = &config.database_path;
+            backup::restore(file.as_ref(), to).map(|r| format!("Restored {}\n{r}", to.display()))
+        }
+        _ => fail(&format!("{cmd} needs one file\n\n{USAGE}")),
+    };
+    match done {
+        Ok(text) => println!("{text}"),
+        Err(AppError::Internal(e)) => fail(&e),
+        Err(e) => fail(&format!("{e:?}")),
     }
 }
 

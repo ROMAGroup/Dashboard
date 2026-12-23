@@ -55,4 +55,4 @@ The **Agents** page fills in once two settings are made: the server's `AGENT_SCO
 ## Google Calendar and exports
 
 - **Settings > Calendar** connects the studio's Google Calendar so meetings and events sync both ways (`docs/google-calendar.md` has the setup).
-- **Settings > Data > Download export** saves everything as one file, for backups.
+- **Settings > Data > Download export** saves what people entered as one file, to read or use elsewhere. The app can't load it back: real backups are made on the computer that runs it.

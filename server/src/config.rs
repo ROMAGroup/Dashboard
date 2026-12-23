@@ -115,7 +115,7 @@ impl Config {
         let mut defaults = std::collections::HashMap::new();
         if let Some(dir) = exe_dir.filter(|d| d.join("web").join("index.html").is_file()) {
             let data = dir.join("data");
-            std::fs::create_dir_all(&data)
+            crate::backup::create_private_dir(&data)
                 .map_err(|e| format!("creating {}: {e}", data.display()))?;
             defaults.insert("DASHBOARD_WEB_DIR", dir.join("web").display().to_string());
             defaults.insert(

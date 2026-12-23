@@ -13,7 +13,7 @@ The folder holds:
 dashboard-server(.exe)   the program
 web/                     the app people see in their browser
 dashboard.env.example    settings template
-data/                    created on first start: the database. Back this up.
+data/                    created on first start: the database. See Backups.
 ```
 No release yet? Build one from source (needs Rust and Node 20+):
 `cd web && npm ci && npm run build`, `cd ../server && cargo build --release`,
@@ -71,14 +71,34 @@ Installing needs HTTPS, which the tunnel provides.
 Also stop the computer from sleeping.
 
 ## Backups
-Copy the `data/` folder somewhere else regularly, ideally while the app is
-stopped, or use Settings > Data for a JSON export. Losing `data/` means losing
-everything.
+Losing `data/` means losing everything, so make a copy every day and keep some
+on another machine or disk:
+
+```
+dashboard-server backup <folder or new file>
+```
+
+It is safe while the app runs, and reads the copy back before saying it is
+done. **Don't copy the `data/` folder while the app runs**: that gave damaged
+copies most of the time. Run it from Task Scheduler (Windows), cron or a
+systemd timer (Linux) with a folder, and each copy gets a dated name. Nothing
+deletes old copies; clear them out yourself. A copy holds everything people
+wrote and their password hashes, so keep it as private as `data/`. The settings
+in `dashboard.env` are not in it.
+
+Try a copy now and then: `dashboard-server restore --check <copy>` reads all of
+it and says what it holds. To go back to one, stop the app, move the old
+`data/dashboard.sqlite3` and any `-wal` and `-shm` files beside it somewhere
+safe, run `dashboard-server restore <copy>` and start the app.
+
+Settings > Data downloads a JSON export to read elsewhere. It can't be restored.
 
 ## Updating
 Stop the app, replace the program and `web/` with the new download (keep
 `data/` and `dashboard.env`), start it again. Database changes apply
-automatically.
+automatically, after the app has put a copy of the database in `data/backups/`.
+An older program refuses a database that a newer one changed: to go back a
+version, restore that copy.
 
 ## Google Calendar
 Optional. See [google-calendar.md](google-calendar.md).

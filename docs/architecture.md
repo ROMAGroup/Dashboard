@@ -222,6 +222,17 @@ an event on today. Opening an entry sends all of its text; saving only the
 start of a longer one is refused, marked or not. An export is written while it
 is sent, on a connection of its own, one at a time.
 
+## Copies and migrations
+`backup.rs` copies with SQLite's own backup, in one step, so a copy is from
+one moment; it is written under another name first and read back in full.
+What a killed copy left is cleared by the next. A database that is a link stays
+one: everything that belongs to it is beside the real file.
+Before a migration, `Db::open` puts a copy in `backups/` beside the database.
+`schema_migrations` keeps each migration's checksum, and the app refuses a
+database that is newer than it or was made by a changed migration. Shipped
+migrations are pinned in `tests/backup.rs`. The files are the app's alone
+(0600, a new folder 0700).
+
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row (`db.write`,
 or a transaction inside `db.call`; `tests/atomic.rs` tries every route). Edits send
