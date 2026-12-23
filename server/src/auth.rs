@@ -91,6 +91,11 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
         "Download a JSON export of everything.",
     ),
     (
+        "server.status",
+        "See how the server is doing",
+        "See how busy the server is, and what it refused or failed at.",
+    ),
+    (
         "governance.manage",
         "Manage positions",
         "Create, edit and archive positions, and choose what each one allows.",

@@ -186,8 +186,9 @@ can look like that too.
 Behind a proxy all connections are the proxy's, so `serve::share` limits
 requests: 448 at once, 100 from one network, and 503 with `Retry-After` past
 that. A request holds its place until its answer is read. Its body has 15
-seconds to arrive, and the whole request 30 to be answered. `/api/health` is
-answered whatever else is going on. For both limits an IPv6 /48 is one network.
+seconds to arrive, and the whole request 30 to be answered. `/api/health` and
+`/api/ready` are answered whatever else is going on. For both limits an IPv6
+/48 is one network.
 
 Ctrl-C and SIGTERM (on Windows also closing the window and shutting down) stop
 new connections, give running requests 20 seconds, tell the background work to
@@ -244,6 +245,13 @@ no answer) stops the sync, blames no item, and makes the schedule wait. A
 refusal that may mean one event or the whole calendar stops it too, and only
 that event waits, so the next sync begins with another. An event's id is ours and written down
 before it is sent. Asking for a sync while one waits to start joins it.
+
+## Watching the server
+`watch.rs`: `/api/health` is liveness and touches nothing; `/api/ready` reads
+three tables and writes one row through the same queues as everyone, keeps
+its answer five seconds and says nothing but yes or no. Counters live in
+memory and go to people with `server.status`. Background work reports errors
+with `Watch::worker_failed`, never `let _ =`.
 
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row (`db.write`,

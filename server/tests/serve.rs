@@ -308,8 +308,10 @@ async fn a_full_server_still_says_it_is_alive() {
     }
     s.until_held(6).await;
     assert!(s.get("192.0.2.9", PAGE).await.starts_with("HTTP/1.1 503"));
-    let health = s.get("192.0.2.9", "/api/health").await;
-    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+    for path in ["/api/health", "/api/ready"] {
+        let watcher = s.get("192.0.2.9", path).await;
+        assert!(watcher.starts_with("HTTP/1.1 200"), "{path} {watcher}");
+    }
     held.clear();
     let again = async { while !s.get("192.0.2.9", PAGE).await.starts_with("HTTP/1.1 200") {} };
     tokio::time::timeout(SOON, again).await.expect("no place");

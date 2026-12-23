@@ -22,6 +22,7 @@ use crate::AppState;
 pub fn api() -> Router<AppState> {
     Router::new()
         .route("/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/ready", get(crate::watch::ready))
         .route("/meta", get(meta))
         // First run, sign-in, own account
         .route("/setup", get(account::setup_status).post(account::setup))
@@ -115,6 +116,7 @@ pub fn api() -> Router<AppState> {
         .route("/google/retry", post(crate::google::retry))
         // Admin
         .route("/admin/export", get(admin::export))
+        .route("/admin/server", get(crate::watch::status))
         // Software health (reads shared with /v1, plus management)
         .merge(crate::health::routes::api())
         // Agent scoreboard (read only; AgentEvals sends it to /v1)

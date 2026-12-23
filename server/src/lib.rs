@@ -20,6 +20,7 @@ pub mod security;
 pub mod seed;
 pub mod serve;
 pub mod sourcecontrol;
+pub mod watch;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -51,6 +52,7 @@ pub struct AppState {
     pub google: Arc<google::Turns>,
     pub crowd: Arc<serve::Crowd>,
     pub stopping: serve::Stopping,
+    pub watch: Arc<watch::Watch>,
 }
 
 impl AppState {
@@ -92,6 +94,7 @@ impl AppState {
             google: Arc::default(),
             crowd: Arc::default(),
             stopping: Default::default(),
+            watch: Arc::default(),
         })
     }
 
@@ -144,5 +147,6 @@ pub fn router(state: AppState) -> Router {
         axum::http::StatusCode::REQUEST_TIMEOUT,
         Duration::from_secs(30),
     ))
+    .layer(middleware::from_fn_with_state(state.clone(), watch::count))
     .with_state(state)
 }

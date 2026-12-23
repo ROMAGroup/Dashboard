@@ -117,6 +117,7 @@ async fn run(config: Config) {
     let retention = state.config.health.detail_retention_days;
     let keep = state.config.health.keep_days;
     let stopping = state.stopping.clone();
+    let watch = state.watch.clone();
     let housekeeping = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
         loop {
@@ -124,7 +125,7 @@ async fn run(config: Config) {
                 () = stopping.wait() => return,
                 _ = tick.tick() => {}
             }
-            let _ = db
+            let done = db
                 .call(move |c| {
                     let n = db::now();
                     c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [&n])?;
@@ -144,6 +145,9 @@ async fn run(config: Config) {
                     Ok(())
                 })
                 .await;
+            if let Err(e) = done {
+                watch.worker_failed("housekeeping", e);
+            }
         }
     });
     let google = tokio::spawn(dashboard_server::google::background(state.clone()));

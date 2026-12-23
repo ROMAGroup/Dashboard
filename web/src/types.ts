@@ -13,6 +13,7 @@ export type Permission =
   | "integrations.manage"
   | "projects.manage"
   | "data.export"
+  | "server.status"
   | "governance.manage"
   | "governance.appoint"
   | "governance.propose";
@@ -318,6 +319,28 @@ export interface StuckItem {
   error: string;
   /** Tried often enough: it waits until someone fixes it or tries again. */
   parked: boolean;
+}
+
+/** One side of the database: what it did and how long people waited for it. */
+export interface DbLane {
+  done: number;
+  refused: number;
+  waiting: number;
+  average_wait_ms: number;
+  longest_wait_ms: number;
+  longest_run_ms: number;
+}
+
+export interface ServerCounts {
+  version: string;
+  started_at: string;
+  requests: number;
+  refused_over_limit: number;
+  refused_busy: number;
+  errors: number;
+  worker_errors: number;
+  passwords_waiting: number;
+  database: { write: DbLane; read: DbLane | null };
 }
 
 // ---------- software health ----------
