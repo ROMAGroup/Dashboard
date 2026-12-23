@@ -140,7 +140,7 @@ pub async fn settings(
     let _turn = state.google.turn().await;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let n = conn.execute(
                 "UPDATE google_sync SET calendar_id = ?1, sync_token = NULL WHERE id = 1 AND calendar_id != ?1",
                 [&cal],
@@ -596,7 +596,7 @@ async fn sync(state: &AppState) -> AppResult<Value> {
     let changed = summary.is_some_and(|s| s.pushed + s.removed + s.pulled + s.pull_removed > 0);
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             conn.execute(
                 "UPDATE google_sync SET last_sync_at = ?1, last_error = ?2 WHERE id = 1",
                 params![now(), err],

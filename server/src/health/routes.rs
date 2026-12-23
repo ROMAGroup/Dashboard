@@ -1608,7 +1608,7 @@ pub async fn rotate_badge_key(
     user.require("projects.manage")?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let p = store::project_by_slug(conn, &slug)?.ok_or(AppError::NotFound)?;
             let key = crypto::random_token();
             conn.execute(
@@ -1633,7 +1633,7 @@ pub async fn delete_badge_key(
     user.require("projects.manage")?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let p = store::project_by_slug(conn, &slug)?.ok_or(AppError::NotFound)?;
             conn.execute("UPDATE projects SET badge_key = NULL WHERE id = ?1", [p.id])?;
             activity::log(
@@ -1656,7 +1656,7 @@ pub async fn relink_repo(
     user.require("projects.manage")?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let p = store::project_by_slug(conn, &slug)?.ok_or(AppError::NotFound)?;
             conn.execute("UPDATE projects SET repo_id = NULL WHERE id = ?1", [p.id])?;
             activity::log(

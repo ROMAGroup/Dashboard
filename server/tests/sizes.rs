@@ -105,12 +105,12 @@ async fn lists_hold_the_start_of_a_text_and_the_entry_all_of_it() {
     // Saving what a list held would lose the rest.
     let (status, answer) = s.json("PUT", &path, Some(cut.clone())).await;
     assert_eq!(status, 400, "{answer}");
-    let (status, _) = s.json("PUT", &path, Some(entry["entry"].clone())).await;
+    let (status, saved) = s.json("PUT", &path, Some(entry["entry"].clone())).await;
     assert_eq!(status, 200);
     // Nor when the sender doesn't know, or say, that it was cut.
     let kept = |v: &Value| v["entry"]["body"].as_str().unwrap().chars().count();
     let mut unmarked = cut.clone();
-    unmarked["expected_updated_at"] = entry["entry"]["updated_at"].clone();
+    unmarked["expected_updated_at"] = saved["updated_at"].clone();
     unmarked.as_object_mut().unwrap().remove("body_cut");
     let (status, answer) = s.json("PUT", &path, Some(unmarked)).await;
     assert_eq!(status, 400, "{answer}");

@@ -223,7 +223,8 @@ start of a longer one is refused, marked or not. An export is written while it
 is sent, on a connection of its own, one at a time.
 
 ## Writes and history
-Each write runs in one SQLite transaction with its `activity` row. Edits send
+Each write runs in one SQLite transaction with its `activity` row (`db.write`,
+or a transaction inside `db.call`; `tests/atomic.rs` tries every route). Edits send
 `expected_updated_at`; a stale edit gets 409 so two people can't silently
 overwrite each other. Archive hides; purge (admin) deletes and redacts the
 title in history. History rows marked `admin` (accounts, invites, settings,

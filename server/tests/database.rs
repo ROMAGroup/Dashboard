@@ -299,3 +299,56 @@ async fn the_write_ahead_log_has_an_end_while_people_read() {
     }
     assert!(size() < 40, "{} MB", size());
 }
+
+/// The planner uses each index of migration 13 for the query it was made
+/// for, without `ANALYZE`. (Shortened copies of the real queries.)
+#[test]
+fn pages_are_read_from_an_index() {
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    for (index, sql) in [
+        (
+            "entries_recent",
+            "SELECT e.title, u.name FROM entries e LEFT JOIN users u ON u.id = e.created_by
+            WHERE (e.visibility = 'studio' OR e.team_id IN (1, 2)) AND e.archived_at IS NULL
+            ORDER BY e.pinned DESC, e.updated_at DESC, e.id DESC LIMIT 500",
+        ),
+        (
+            "entries_parent",
+            "SELECT id FROM entries e WHERE e.archived_at IS NULL AND e.parent_id = ?1",
+        ),
+        (
+            "entries_parent",
+            "UPDATE entries SET parent_id = NULL WHERE parent_id = ?1",
+        ),
+        (
+            "activity_actor",
+            "SELECT a.id FROM activity a WHERE a.visibility = 'studio' AND a.actor_id = ?1
+            ORDER BY a.id DESC LIMIT 50",
+        ),
+        (
+            "commits_order",
+            "SELECT c.sha FROM commits c WHERE c.project_id = ?1
+            AND EXISTS (SELECT 1 FROM runs r WHERE r.commit_id = c.id AND r.branch = ?2)
+            ORDER BY c.order_at DESC, c.first_seen_at DESC, c.id DESC LIMIT 60",
+        ),
+        (
+            "runs_details",
+            "SELECT id, report FROM runs WHERE received_at < ?1 AND details_purged_at IS NULL LIMIT 1000",
+        ),
+        (
+            "health_events_run",
+            "UPDATE health_events SET run_id = NULL WHERE run_id = ?1",
+        ),
+    ] {
+        let plan = |c: &mut rusqlite::Connection| {
+            let mut stmt = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+            let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
+            let rows =
+                stmt.query_map(rusqlite::params_from_iter(nulls), |r| r.get::<_, String>(3))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?.join("; "))
+        };
+        let plan = db.with(plan).unwrap();
+        assert!(plan.contains(index), "{sql}\n{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{sql}\n{plan}");
+    }
+}

@@ -232,3 +232,59 @@ fn history_index_exists() {
         .unwrap();
     assert_eq!(n, 1);
 }
+
+/// Each part of a history page walks the index of what narrows it down most.
+/// Picking a busy person as well must not make SQLite read all they ever did.
+#[test]
+fn a_person_with_a_team_or_an_entry_is_read_by_the_team_or_the_entry() {
+    let db = Db::open(":memory:".as_ref()).unwrap();
+    db.with(|c| {
+        seed_demo(c)?;
+        c.execute_batch(
+            "INSERT INTO teams (id, name, kind, created_at) VALUES (900, 'Quiet', 'team', 'x');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000)
+             INSERT INTO activity (at, actor_id, action, entry_title, visibility)
+                SELECT 'x', 1, 'entry.updated', 't', 'studio' FROM n;
+             INSERT INTO activity (at, actor_id, action, entry_title, visibility, team_id)
+                VALUES ('x', 1, 'team.updated', 'Quiet', 'studio', 900);",
+        )?;
+        let user = load_user(c, 1)?.unwrap();
+        // Counted, not timed: how often SQLite had to go a step further.
+        let mut steps = |q: &ActivityQuery| -> usize {
+            let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = n.clone();
+            c.progress_handler(
+                100,
+                Some(move || {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+            query(c, &user, q).unwrap();
+            c.progress_handler(0, None::<fn() -> bool>).unwrap();
+            n.load(std::sync::atomic::Ordering::Relaxed) * 100
+        };
+        let busy = Some(1);
+        for (team, entry) in [(Some(900), None), (None, Some(1))] {
+            let q = ActivityQuery {
+                team,
+                entry,
+                actor: busy,
+                limit: Some(100),
+                ..Default::default()
+            };
+            let took = steps(&q);
+            assert!(took < 20_000, "{team:?} {entry:?}: {took} steps");
+        }
+        // The index is for someone with little of it all.
+        let quiet = ActivityQuery {
+            actor: Some(2),
+            ..Default::default()
+        };
+        let took = steps(&quiet);
+        assert!(took < 20_000, "{took} steps");
+        Ok(())
+    })
+    .unwrap();
+}

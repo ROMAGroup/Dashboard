@@ -241,7 +241,7 @@ pub async fn create(
     let (name, description, fields) = clean(input)?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             conn.execute(
                 "INSERT INTO info_types (name, description, fields, created_at) VALUES (?1, ?2, ?3, ?4)",
                 params![name, description, fields, now()],
@@ -265,7 +265,7 @@ pub async fn update(
     let (name, description, fields) = clean(input)?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let n = conn.execute(
                 "UPDATE info_types SET name = ?1, description = ?2, fields = ?3 WHERE id = ?4",
                 params![name, description, fields, id],
@@ -291,7 +291,7 @@ pub async fn remove(
     user.require("info_types.manage")?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let used: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM entries WHERE info_type_id = ?1",
                 [id],

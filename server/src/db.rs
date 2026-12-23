@@ -27,6 +27,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("../migrations/0010_move_motions.sql")),
     (11, include_str!("../migrations/0011_google_events.sql")),
     (12, include_str!("../migrations/0012_known_places.sql")),
+    (13, include_str!("../migrations/0013_indexes.sql")),
 ];
 
 /// How many may wait for a connection, and how long.
@@ -318,6 +319,22 @@ impl Db {
                 done
             })
             .await
+    }
+
+    /// `call` in one transaction: all that `f` writes stays, its history row
+    /// included, or none of it.
+    pub async fn write<F, R>(&self, f: F) -> AppResult<R>
+    where
+        F: FnOnce(&Connection) -> AppResult<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let done = f(&tx)?;
+            tx.commit()?;
+            Ok(done)
+        })
+        .await
     }
 
     /// Runs `f` with a connection that can't write. All it reads is from one
