@@ -327,7 +327,8 @@ fn find_invite(conn: &rusqlite::Connection, token: &str) -> AppResult<Option<Inv
 /// The invite or reset link behind `token`, if it still works. A link passes
 /// on its maker's right to manage people, so it ends with that right: when
 /// they are deactivated, or can no longer give the role or (for a reset) enter
-/// the account, which may have been given a seat since.
+/// the account, which may have been given a seat since. A reset link also ends
+/// when the account it is for is deactivated.
 fn usable_invite(conn: &rusqlite::Connection, token: &str) -> AppResult<InviteRow> {
     let inv = find_invite(conn, token)?.ok_or_else(|| {
         AppError::bad("This link has expired or was already used. Ask an admin for a new one.")
@@ -337,7 +338,10 @@ fn usable_invite(conn: &rusqlite::Connection, token: &str) -> AppResult<InviteRo
         .filter(|m| m.can("people.manage"))
         .ok_or_else(gone)?;
     match inv.reset_user_id {
-        Some(uid) => users::ensure_can_enter(conn, &maker, uid),
+        Some(uid) => {
+            auth::load_user(conn, uid)?.ok_or_else(gone)?;
+            users::ensure_can_enter(conn, &maker, uid)
+        }
         None => users::ensure_can_grant(conn, &maker, &inv.role),
     }
     .map_err(|e| match e {

@@ -121,6 +121,22 @@ impl Studio {
         .await
     }
 
+    /// Neither the invite page nor setting a password takes the link.
+    async fn link_is_dead(&self, token: &str) {
+        let r = self
+            .send(
+                None,
+                "POST",
+                "/api/invites/lookup",
+                json!({ "token": token }),
+            )
+            .await;
+        assert_eq!(r.body, json!({ "valid": false }));
+        let r = self.accept(token, "Late", "another long password").await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+        assert!(!r.headers.contains_key("set-cookie"));
+    }
+
     async fn sign_in(&self, name: &str, password: &str) -> Res {
         self.send(
             None,
@@ -893,13 +909,7 @@ async fn invites_and_reset_links_end_with_time() {
         .await
         .unwrap();
     for t in [invite, reset] {
-        let r = s
-            .send(None, "POST", "/api/invites/lookup", json!({ "token": t }))
-            .await;
-        assert_eq!(r.body, json!({ "valid": false }));
-        let r = s.accept(&t, "Remy", PW).await;
-        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
-        assert!(!r.headers.contains_key("set-cookie"));
+        s.link_is_dead(&t).await;
     }
     assert_eq!(s.sign_in("Kit", PW).await.status, StatusCode::OK);
 }
@@ -961,14 +971,11 @@ async fn a_deactivated_account_has_no_way_in() {
     s.set_up("PUT", &user, on).await;
     assert_eq!(me(&kit).await, StatusCode::UNAUTHORIZED);
     s.set_up("PUT", &user, off).await;
-    let r = s.accept(&reset, "Kit", "another long password").await;
-    if r.status == StatusCode::OK {
-        let p = Person {
-            id: kit.id,
-            cookie: cookie(&r),
-        };
-        assert_eq!(me(&p).await, StatusCode::UNAUTHORIZED);
-    }
+    s.link_is_dead(&reset).await;
+    // Coming back brings the old password back, not one set in between.
+    let on = json!({ "name": "Kit", "role": "kit-role", "disabled": false });
+    s.set_up("PUT", &user, on).await;
+    assert_eq!(s.sign_in("Kit", PW).await.status, StatusCode::OK);
 }
 
 /// A link hands on its maker's right to manage people, so it ends with it:
@@ -997,10 +1004,7 @@ async fn links_stop_working_when_their_maker_may_no_longer_make_them() {
         )
         .await;
         for t in [invite, reset] {
-            let r = s
-                .accept(&t, &format!("{name}-late"), "another long password")
-                .await;
-            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{name}: {}", r.text);
+            s.link_is_dead(&t).await;
         }
         assert_eq!(s.sign_in("Kit", PW).await.status, StatusCode::OK);
     }
@@ -1031,8 +1035,7 @@ async fn an_invite_ends_when_its_maker_can_no_longer_give_the_role() {
         json!({ "name": "Sol role", "permissions": ["people.manage"] }),
     )
     .await;
-    let r = s.accept(&late, "Jun", PW).await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    s.link_is_dead(&late).await;
 }
 
 #[tokio::test]

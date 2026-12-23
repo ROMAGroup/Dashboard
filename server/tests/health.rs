@@ -257,6 +257,30 @@ async fn token_ingest_is_validated_idempotent_and_immutable() {
     );
 }
 
+/// Several scanners each at the limit add up to more than one count can hold.
+#[tokio::test]
+async fn scan_totals_past_one_counters_limit_are_still_announced() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let cookie = admin(&app).await;
+    let token = setup_project(&app, &cookie, "engine", "studio").await;
+    let scan = |tool: &str, critical: u32, high: u32| json!({ "tool": tool, "critical": critical, "high": high });
+    let mut first = report("engine", &sha('a'), "1", 0, "2026-12-01T10:00:00Z");
+    first["security"] = json!([scan("one", 0, 0)]);
+    let mut second = report("engine", &sha('b'), "2", 0, "2026-12-01T11:00:00Z");
+    second["security"] = json!([scan("one", u32::MAX, u32::MAX), scan("two", 1, 1)]);
+    for r in [first, second] {
+        let r = ingest(&app, &token, &r).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    }
+    let path = "/v1/projects/engine/history?days=30";
+    let h = as_admin(&app, &cookie, "GET", path, json!({})).await;
+    assert!(
+        h.text.contains("4294967296 critical, 4294967296 high"),
+        "{}",
+        h.text
+    );
+}
+
 #[tokio::test]
 async fn an_older_commit_reported_late_never_overwrites_a_newer_one() {
     let app = router(AppState::new(Config::for_tests()).unwrap());
