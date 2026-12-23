@@ -56,7 +56,8 @@ fn all(state: &AppState) -> Vec<(String, Vec<Vec<Sql>>)> {
 }
 
 /// Tries each change with a history that takes no more rows, when nothing of
-/// it may stay, and then for real. Each works on what the ones before made.
+/// it may stay, and then for real, when something must: one that only saves
+/// what is already there would pass either way.
 async fn try_all(state: &AppState, app: &Router, cookie: &mut String, changes: &[Change]) {
     let sql = |sql: &'static str| state.db.with(|c| Ok(c.execute_batch(sql)?)).unwrap();
     for change in changes {
@@ -71,6 +72,15 @@ async fn try_all(state: &AppState, app: &Router, cookie: &mut String, changes: &
         sql("DROP TRIGGER no_log");
         let (status, answer) = send(app, cookie, change).await;
         assert_eq!(status, 200, "{name}: {answer}");
+        let but_history = |mut rows: Vec<(String, Vec<Vec<Sql>>)>| {
+            rows.retain(|(table, _)| table != "activity");
+            rows
+        };
+        assert_ne!(
+            but_history(all(state)),
+            but_history(before),
+            "{name} changes nothing"
+        );
     }
 }
 
@@ -102,13 +112,21 @@ async fn a_change_whose_history_row_fails_is_not_kept() {
     let none = || json!({});
     // Each works on what the ones before it made.
     let changes = [
-        ("POST", "/api/teams", team.clone()),
-        ("PUT", "/api/teams/1", team),
+        ("POST", "/api/teams", team),
+        (
+            "PUT",
+            "/api/teams/1",
+            json!({ "name": "Art and sound", "kind": "team" }),
+        ),
         ("PUT", "/api/teams/1/members", member),
         ("DELETE", "/api/teams/1/members/2", none()),
         ("DELETE", "/api/teams/1", none()),
-        ("POST", "/api/info-types", info.clone()),
-        ("PUT", "/api/info-types/1", info),
+        ("POST", "/api/info-types", info),
+        (
+            "PUT",
+            "/api/info-types/1",
+            json!({ "name": "Tools", "fields": [] }),
+        ),
         ("DELETE", "/api/info-types/1", none()),
         ("POST", "/api/invites", json!({ "role": "member" })),
         ("DELETE", "/api/invites/1", none()),
@@ -118,21 +136,37 @@ async fn a_change_whose_history_row_fails_is_not_kept() {
             "/api/users/2",
             json!({ "name": "Kit", "title": "", "role": "viewer", "disabled": false }),
         ),
-        ("POST", "/api/roles", role.clone()),
-        ("PUT", "/api/roles/tester", role),
+        ("POST", "/api/roles", role),
+        (
+            "PUT",
+            "/api/roles/tester",
+            json!({ "name": "Player", "permissions": [] }),
+        ),
         ("DELETE", "/api/roles/tester", none()),
-        ("POST", "/api/bodies", body.clone()),
-        ("PUT", "/api/bodies/1", body),
-        ("POST", "/api/positions", seat.clone()),
-        ("PUT", "/api/positions/art-lead", seat),
+        ("POST", "/api/bodies", body),
+        (
+            "PUT",
+            "/api/bodies/1",
+            json!({ "name": "Council", "kind": "board" }),
+        ),
+        ("POST", "/api/positions", seat),
+        (
+            "PUT",
+            "/api/positions/art-lead",
+            json!({ "name": "Head of art", "permissions": [] }),
+        ),
         (
             "POST",
             "/api/positions/art-lead/terms",
             json!({ "user_id": 2 }),
         ),
         ("POST", "/api/positions/art-lead/terms/1/end", none()),
-        ("POST", "/api/projects", project.clone()),
-        ("PUT", "/api/projects/engine", project),
+        ("POST", "/api/projects", project),
+        (
+            "PUT",
+            "/api/projects/engine",
+            json!({ "name": "Core", "visibility": "studio" }),
+        ),
         (
             "POST",
             "/api/projects/engine/tokens",
@@ -141,9 +175,15 @@ async fn a_change_whose_history_row_fails_is_not_kept() {
         ("DELETE", "/api/projects/engine/tokens/1", none()),
         ("POST", "/api/projects/engine/badge-key", none()),
         ("DELETE", "/api/projects/engine/badge-key", none()),
+    ];
+    try_all(&state, &app, &mut cookie, &changes).await;
+    // As the first report from its repository does.
+    let linked = "UPDATE projects SET repo_id = 5";
+    state.db.with(|c| Ok(c.execute(linked, [])?)).unwrap();
+    let changes = [
         ("POST", "/api/projects/engine/relink", none()),
         ("DELETE", "/api/projects/engine", none()),
-        ("POST", "/api/entries", note.clone()),
+        ("POST", "/api/entries", note),
         ("PUT", "/api/entries/1", json!({ "title": "Plan B" })),
         ("POST", "/api/entries/1/comments", json!({ "body": "Yes" })),
         ("DELETE", "/api/entries/1", none()),

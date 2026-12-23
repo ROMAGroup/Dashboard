@@ -267,3 +267,23 @@ async fn an_export_is_written_as_it_is_read_from_one_moment() {
     let again = tokio::time::timeout(std::time::Duration::from_secs(20), again);
     again.await.expect("the first one still runs");
 }
+
+/// What the web app does when someone edits the start that a list held: it
+/// no longer looks like the start, and saving it would still lose the rest.
+#[tokio::test]
+async fn an_edited_start_of_a_text_is_not_saved_over_it() {
+    let s = Studio::new("edited").await;
+    let text = "é".repeat(2001);
+    let note = json!({ "kind": "note", "title": "Long", "body": text });
+    s.json("POST", "/api/entries", Some(note)).await;
+    let (_, list) = s.json("GET", "/api/entries", None).await;
+    for body in ["Now short".to_string(), format!("Intro. {text}")] {
+        let mut edited = list[0].clone();
+        assert_eq!(edited["body_cut"], true);
+        edited["body"] = json!(body);
+        let (status, answer) = s.json("PUT", "/api/entries/1", Some(edited)).await;
+        assert_eq!(status, 400, "{answer}");
+    }
+    let (_, entry) = s.json("GET", "/api/entries/1", None).await;
+    assert_eq!(entry["entry"]["body"], text);
+}

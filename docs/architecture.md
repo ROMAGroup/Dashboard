@@ -207,8 +207,8 @@ that only reads uses `read`; the tests' in-memory database refuses writes there
 too.
 
 Whoever isn't signed in (`health::public::Strangers`) gets 240 requests a
-minute per network for public projects, badges and calendar feeds. Past that a
-made-up token or session isn't even looked up; one that was right before is.
+minute per network (an IPv4 address or an IPv6 /48) for public projects, badges
+and calendar feeds. Past that a made-up token or session isn't even looked up; one that was right before is.
 For projects and badges strangers use one connection at a time, and share one
 copy of the project list and of each project's verdict; a calendar feed is its
 owner's, so it waits for nobody. A copy is dropped as soon as anything is

@@ -742,10 +742,11 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -
     peer
 }
 
-/// `client_ip` as the network that requests are counted under.
+/// `client_ip` as the network that requests are counted under: all that one
+/// customer may have, or changing addresses would get round every limit.
 pub fn client_network(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> String {
     client_ip(headers, Some(peer.ip()), trust_proxy)
-        .map(network)
+        .map(wide_network)
         .unwrap_or_default()
 }
 

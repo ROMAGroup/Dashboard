@@ -1362,3 +1362,26 @@ fn a_flood_of_addresses_does_not_reset_an_hourly_limit() {
     }
     assert!(!limiter.allow("project", 1, hour));
 }
+
+/// A provider may hand one customer a whole /48: 65,536 networks to ask from.
+#[tokio::test]
+async fn changing_ipv6_networks_gets_no_more_answers() {
+    let mut cfg = Config::for_tests();
+    cfg.trust_proxy = true;
+    let app = router(AppState::new(cfg).unwrap());
+    let ask = async |path: &str, from: String| {
+        let from = [("x-forwarded-for", from.as_str())];
+        send(&app, "GET", path, &from, None).await.status
+    };
+    // A made-up feed counts too, and is "not found" until it is too much.
+    for (customer, path) in [(5, "/v1/projects"), (6, "/feed/made-up.ics")] {
+        let mut refused = 0;
+        for i in 0..250 {
+            let status = ask(path, format!("2001:db8:{customer}:{i:x}::1")).await;
+            refused += u32::from(status == StatusCode::TOO_MANY_REQUESTS);
+        }
+        assert_eq!(refused, 10, "{path}");
+        let neighbour = ask(path, "2001:db8:7::1".into()).await;
+        assert_ne!(neighbour, StatusCode::TOO_MANY_REQUESTS, "{path}");
+    }
+}
