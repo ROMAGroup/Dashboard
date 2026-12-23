@@ -4,9 +4,10 @@
 // them by name (web/public/guide/<name>.png).
 //
 // Needs: GUIDE_URL (the demo server), GUIDE_EMAIL, GUIDE_PASSWORD.
-// Optional: GUIDE_BROWSER (chromium, firefox or webkit) and GUIDE_OUT (where
-// the pictures go). CI's guide-pictures job uses both to open every page in
-// all three browsers before a merge.
+// Optional: GUIDE_NOW (the date the browser shows; the script gives the demo
+// server the same one), GUIDE_BROWSER (chromium, firefox or webkit) and
+// GUIDE_OUT (where the pictures go). CI's guide-pictures job uses the last two
+// to open every page in all three browsers before a merge.
 //
 // Fails when a page crashes or logs an error, or a desktop table is cut off.
 
@@ -194,7 +195,10 @@ for (const scheme of ["light"]) {
       ...(phone ? phoneDevice : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }),
       colorScheme: scheme,
       reducedMotion: "reduce",
+      timezoneId: "UTC",
     });
+    // Only the date stands still; timers keep running.
+    if (process.env.GUIDE_NOW) await ctx.clock.setFixedTime(new Date(process.env.GUIDE_NOW));
     const p = await ctx.newPage();
     p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
     p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));

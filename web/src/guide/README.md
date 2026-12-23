@@ -10,5 +10,6 @@ assumes only the ones before it.
 5. [More you can do](5-more.md): shortcuts, history, calendar apps, phone
 6. [For admins](6-for-admins.md): people, roles, teams, settings
 
-Pictures are taken automatically from demo data by `scripts/guide-shots.sh`.
+Pictures are taken automatically from demo data by `scripts/guide-shots.sh`,
+always as if it were the same day, so they change only when the app does.
 How it stays up to date: see "Usage guide" in `AGENTS.md`.
