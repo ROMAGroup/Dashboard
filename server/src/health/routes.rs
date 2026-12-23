@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};
 
 use axum::Json;
@@ -41,21 +41,40 @@ use crate::model::Visibility;
 
 // ---------- rate limiting ----------
 
-/// Sliding-window counters for ingest, keyed by client IP and project.
+/// Sliding-window counters, keyed by what is being limited.
 #[derive(Default)]
 pub struct RateLimiter {
-    hits: Mutex<HashMap<String, VecDeque<Instant>>>,
+    hits: Mutex<Hits>,
 }
 
+#[derive(Default)]
+struct Hits {
+    by_key: HashMap<String, VecDeque<Instant>>,
+    /// Size at which to drop what is out of date next. It doubles with what
+    /// is left, so a flood of addresses doesn't cost a full scan each.
+    prune_at: usize,
+}
+
+/// The longest window anything here is counted over.
+const LONGEST: StdDuration = HOUR;
+
 impl RateLimiter {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Hits> {
+        self.hits.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Counts a hit and says whether it is within `max` per `window`.
     pub fn allow(&self, key: &str, max: usize, window: StdDuration) -> bool {
-        let mut map = self.hits.lock().unwrap_or_else(|p| p.into_inner());
+        debug_assert!(window <= LONGEST);
+        let mut hits = self.lock();
         let n = Instant::now();
-        if map.len() > 50_000 {
-            map.retain(|_, q| q.back().is_some_and(|t| n.duration_since(*t) < window));
+        if hits.by_key.len() >= hits.prune_at.max(1024) {
+            // By the longest window: another key's may be longer than this one.
+            hits.by_key
+                .retain(|_, q| q.back().is_some_and(|t| n.duration_since(*t) < LONGEST));
+            hits.prune_at = hits.by_key.len() * 2;
         }
-        let q = map.entry(key.to_string()).or_default();
+        let q = hits.by_key.entry(key.to_string()).or_default();
         while q.front().is_some_and(|t| n.duration_since(*t) >= window) {
             q.pop_front();
         }
@@ -67,9 +86,10 @@ impl RateLimiter {
     }
 
     pub fn count(&self, key: &str, window: StdDuration) -> usize {
-        let map = self.hits.lock().unwrap_or_else(|p| p.into_inner());
+        let hits = self.lock();
         let n = Instant::now();
-        map.get(key)
+        hits.by_key
+            .get(key)
             .map(|q| q.iter().filter(|t| n.duration_since(**t) < window).count())
             .unwrap_or(0)
     }
@@ -102,8 +122,19 @@ impl FromRequestParts<AppState> for Viewer {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        if let Some(token) = bearer(&parts.headers) {
-            let hash = crypto::hash_token(&token);
+        let network = match parts.extensions.get::<ConnectInfo<SocketAddr>>() {
+            Some(ConnectInfo(a)) => {
+                auth::client_network(&parts.headers, *a, state.config.trust_proxy)
+            }
+            None => String::new(),
+        };
+        let token = bearer(&parts.headers).map(|t| crypto::hash_token(&t));
+        let session = auth::read_cookie(&parts.headers, state.config.session_cookie_name())
+            .map(|t| crypto::hash_token(&t));
+        let given = token.as_deref().or(session.as_deref());
+        state.strangers.let_look(&network, given)?;
+        if let Some(token) = token {
+            let hash = token.clone();
             let found = state
                 .db
                 .read(move |c| {
@@ -117,6 +148,7 @@ impl FromRequestParts<AppState> for Viewer {
                 })
                 .await?;
             let Some((id, project, used)): Option<(i64, i64, Option<String>)> = found else {
+                state.strangers.count(&network)?;
                 return Err(AppError::Auth(
                     "That read token isn't valid or was revoked.".into(),
                 ));
@@ -137,17 +169,33 @@ impl FromRequestParts<AppState> for Viewer {
                     tracing::warn!(?e, "a token's last use was not noted");
                 }
             }
+            state.strangers.is_good(&token);
             return Ok(Viewer::Token(project));
         }
         Ok(match CurrentUser::from_request_parts(parts, state).await {
             Ok(u) => Viewer::User(Box::new(u)),
-            Err(AppError::Unauthorized) => Viewer::Anonymous,
+            Err(AppError::Unauthorized) => {
+                state.strangers.count(&network)?;
+                Viewer::Anonymous
+            }
             Err(e) => return Err(e),
         })
     }
 }
 
 impl Viewer {
+    /// Hold this while reading the database: strangers take turns, so they
+    /// leave the other connections to people who signed in.
+    pub(crate) async fn turn(
+        &self,
+        state: &AppState,
+    ) -> AppResult<Option<tokio::sync::OwnedSemaphorePermit>> {
+        match self {
+            Viewer::Anonymous => state.strangers.turn().await.map(Some),
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) fn can_see(&self, p: &Project) -> bool {
         match self {
             Viewer::Anonymous => p.is_public(),
@@ -252,8 +300,29 @@ pub async fn list(
     Query(q): Query<ListQuery>,
 ) -> AppResult<Response> {
     let with_archived = q.archived.as_deref() == Some("1");
+    let stranger = matches!(viewer, Viewer::Anonymous);
+    let list = projects_json(&state, viewer, with_archived);
+    let json = if stranger {
+        let lists = &state.strangers.lists;
+        lists.get(&state.db, with_archived, list).await?
+    } else {
+        list.await?
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "application/json"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    Ok((headers, json.unwrap_or_default()).into_response())
+}
+
+async fn projects_json(
+    state: &AppState,
+    viewer: Viewer,
+    with_archived: bool,
+) -> AppResult<Option<String>> {
+    let _turn = viewer.turn(state).await?;
     let st = state.clone();
-    let out = state
+    state
         .db
         .read(move |conn| {
             let t = Utc::now();
@@ -277,13 +346,46 @@ pub async fn list(
                 }
                 out.push(v);
             }
-            Ok(out)
+            Ok(Some(json!({ "projects": out }).to_string()))
         })
-        .await?;
-    let mut res = Json(json!({ "projects": out })).into_response();
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(res)
+        .await
+}
+
+/// The project and how it stands, if this viewer may see it or `key` is its
+/// badge key.
+async fn judged(
+    state: &AppState,
+    viewer: Viewer,
+    slug: String,
+    key: Option<String>,
+) -> AppResult<Option<Arc<(Project, Evaluation)>>> {
+    let shared = matches!(viewer, Viewer::Anonymous) && key.is_none();
+    let name = slug.clone();
+    let judge = async {
+        let _turn = viewer.turn(state).await?;
+        state
+            .db
+            .read(move |conn| {
+                let Some(p) = store::project_by_slug(conn, &slug)? else {
+                    return Ok(None);
+                };
+                let by_key = match (&p.badge_key, &key) {
+                    (Some(k), Some(given)) => crypto::constant_time_eq(k, given),
+                    _ => false,
+                };
+                if !(viewer.can_see(&p) || by_key) {
+                    return Ok(None);
+                }
+                let e = store::evaluate(conn, &p, Utc::now())?;
+                Ok(Some(Arc::new((p, e))))
+            })
+            .await
+    };
+    if shared {
+        state.strangers.projects.get(&state.db, name, judge).await
+    } else {
+        judge.await
+    }
 }
 
 pub async fn status(
@@ -291,18 +393,12 @@ pub async fn status(
     viewer: Viewer,
     Path(slug): Path<String>,
 ) -> AppResult<Response> {
-    let st = state.clone();
-    state
-        .db
-        .read(move |conn| {
-            let p = visible(conn, &viewer, &slug)?;
-            let e = store::evaluate(conn, &p, Utc::now())?;
-            let mut v = status_json(&e);
-            v["project"] = project_json(&st, &p);
-            v["branch"] = json!(p.branch());
-            Ok(reply(&p, v))
-        })
-        .await
+    let found = judged(&state, viewer, slug, None).await?;
+    let (p, e) = &*found.ok_or(AppError::NotFound)?;
+    let mut v = status_json(e);
+    v["project"] = project_json(&state, p);
+    v["branch"] = json!(p.branch());
+    Ok(reply(p, v))
 }
 
 #[derive(Deserialize)]
@@ -409,6 +505,7 @@ pub async fn commit(
     Query(q): Query<BranchQuery>,
 ) -> AppResult<Response> {
     let st = state.clone();
+    let _turn = viewer.turn(&state).await?;
     state
         .db
         .read(move |conn| {
@@ -456,6 +553,7 @@ pub async fn run(
     Path((slug, run_id)): Path<(String, i64)>,
 ) -> AppResult<Response> {
     let st = state.clone();
+    let _turn = viewer.turn(&state).await?;
     state
         .db
         .read(move |conn| {
@@ -521,6 +619,7 @@ pub async fn history(
 ) -> AppResult<Response> {
     let days = q.days.unwrap_or(30).clamp(1, 90);
     let st = state.clone();
+    let _turn = viewer.turn(&state).await?;
     state
         .db
         .read(move |conn| {
@@ -668,6 +767,7 @@ pub async fn checks(
     Path(slug): Path<String>,
 ) -> AppResult<Response> {
     let st = state.clone();
+    let _turn = viewer.turn(&state).await?;
     state
         .db
         .read(move |conn| {
@@ -1134,30 +1234,13 @@ async fn badge(
     let Some(slug) = file.strip_suffix(".svg").map(str::to_string) else {
         return not_found();
     };
-    let key = q.key.clone();
-    let found = state
-        .db
-        .read(move |conn| {
-            let Some(p) = store::project_by_slug(conn, &slug)? else {
-                return Ok(None);
-            };
-            let by_key = match (&p.badge_key, &key) {
-                (Some(k), Some(given)) => crypto::constant_time_eq(k, given),
-                _ => false,
-            };
-            if !(viewer.can_see(&p) || by_key) {
-                return Ok(None);
-            }
-            let e = store::evaluate(conn, &p, Utc::now())?;
-            Ok(Some((p, e)))
-        })
-        .await;
-    let (p, e) = match found {
+    let found = match judged(&state, viewer, slug, q.key.clone()).await {
         Ok(Some(found)) => found,
         Ok(None) => return not_found(),
         Err(e) => return e.into_response(),
     };
-    let mut spec = badge_spec(kind, &p.name, &e);
+    let (p, e) = &*found;
+    let mut spec = badge_spec(kind, &p.name, e);
     if let Some(l) = q.label.as_deref() {
         let l = health_report::clean(l, 40);
         if !l.is_empty() {

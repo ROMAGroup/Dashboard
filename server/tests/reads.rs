@@ -1,13 +1,16 @@
 //! What looks like reading, but has something to write first: a session that
-//! is extended, a token's last use, a vote that has ended.
+//! is extended, a token's last use, a vote that has ended. And what a busy
+//! database says to someone who is signed in.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::Request;
 use dashboard_server::config::Config;
+use dashboard_server::db::{Db, Queue};
 use dashboard_server::{AppState, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -126,6 +129,47 @@ async fn a_read_tokens_last_use_is_noted() {
     s.sql("UPDATE project_tokens SET last_used_at = '2026-01-01T00:00:00Z'");
     s.get("/v1/projects/engine/status").await;
     assert!(s.one(used).unwrap() >= first);
+}
+
+/// "Busy" must not read as "you are signed out", which would show a member
+/// what strangers get, or as "no such project".
+#[tokio::test]
+async fn a_busy_database_says_so() {
+    let dir = std::env::temp_dir().join(format!("dash-busy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = AppState::new(Config::for_tests()).unwrap();
+    let queue = Queue {
+        waiting: 100,
+        wait: Duration::from_millis(100),
+    };
+    state.db = Db::open_with(&dir.join("t.sqlite3"), queue).unwrap();
+    let mut s = Studio::with(state).await;
+    let project = json!({ "slug": "engine", "name": "Engine", "visibility": "public" });
+    s.ok("POST", "/api/projects", project).await;
+    let cookie = std::mem::take(&mut s.who.1);
+    // Kept from now on, so that it takes no database to answer a stranger.
+    assert_eq!(s.get("/v1/projects").await.0, 200);
+    let (let_go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+    for _ in 0..4 {
+        let (db, wait) = (s.state.db.clone(), wait.clone());
+        tokio::spawn(async move {
+            db.read(move |_| {
+                let _ = wait.lock().unwrap().recv();
+                Ok(())
+            })
+            .await
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(s.get("/v1/projects").await.0, 200);
+    assert_eq!(s.get("/status/engine.svg").await.0, 503);
+    s.who.1 = cookie;
+    for path in ["/v1/projects", "/api/auth/me", "/api/entries"] {
+        assert_eq!(s.get(path).await.0, 503, "{path}");
+    }
+    drop(let_go);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Nothing runs at a vote's end. Whoever looks first settles it, in every

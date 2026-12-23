@@ -204,6 +204,7 @@ pub async fn summary(
     viewer: Viewer,
     Path(slug): Path<String>,
 ) -> AppResult<Response> {
+    let _turn = viewer.turn(&state).await?;
     state
         .db
         .read(move |c| {
@@ -238,6 +239,7 @@ pub async fn node(
         "server" => ScKind::Server,
         _ => return Err(AppError::NotFound),
     };
+    let _turn = viewer.turn(&state).await?;
     state
         .db
         .read(move |c| {

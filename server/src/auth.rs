@@ -379,6 +379,7 @@ impl FromRequestParts<AppState> for CurrentUser {
                 Ok((user, expires_at))
             })
             .await?;
+        state.strangers.is_good(&hash);
         // Slide the expiry when less than half the lifetime remains.
         let half = ts(chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS / 2));
         if expires_at < half {

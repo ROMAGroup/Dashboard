@@ -1166,3 +1166,199 @@ async fn made_up_key_names_dont_make_us_fetch_keys_again() {
     }
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+// ---------- strangers ----------
+
+#[tokio::test]
+async fn strangers_have_a_limit_that_members_do_not_feel() {
+    let app = router(AppState::new(Config::for_tests()).unwrap());
+    let cookie = admin(&app).await;
+    setup_project(&app, &cookie, "engine", "public").await;
+    let get = async |path: &str, headers: &[(&str, &str)]| {
+        send(&app, "GET", path, headers, None).await.status
+    };
+    let feed = as_admin(&app, &cookie, "POST", "/api/me/calendar-feed", json!({})).await;
+    let feed = feed.body["url"].as_str().unwrap().to_string();
+    let feed = feed.trim_start_matches("http://localhost:8080");
+    assert_eq!(get(feed, &[]).await, StatusCode::OK);
+    // A made-up token or session counts, or they would be a way around.
+    let made_up = [
+        ("authorization", "Bearer rdr_made_up"),
+        ("cookie", "roma_session=made-up"),
+    ];
+    for i in 0..239 {
+        let status = get("/health/engine.svg", &made_up[i % 2..][..1]).await;
+        assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "{i}");
+    }
+    let r = send(&app, "GET", "/v1/projects", &[], None).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.headers["retry-after"], "60");
+    for path in ["/health/engine.svg", "/v1/projects/engine/history", feed] {
+        assert_eq!(get(path, &[]).await, 429, "{path}");
+        assert_eq!(get(path, &made_up[..1]).await, 429, "{path}");
+    }
+    // Someone signed in at the same address carries on.
+    assert_eq!(get("/v1/projects", &[("cookie", &cookie)]).await, 200);
+}
+
+/// Past the limit, looking a made-up token up costs the database a turn each
+/// time, which is what the limit is there to stop.
+#[tokio::test]
+async fn a_refused_stranger_does_not_touch_the_database() {
+    let dir = std::env::temp_dir().join(format!("dash-refused-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = Config::for_tests();
+    cfg.database_path = dir.join("t.sqlite3");
+    let state = AppState::new(cfg).unwrap();
+    let app = router(state.clone());
+    let cookie = admin(&app).await;
+    let project = as_admin(
+        &app,
+        &cookie,
+        "POST",
+        "/api/projects",
+        json!({ "slug": "engine", "name": "Engine", "repo": REPO, "visibility": "studio" }),
+    )
+    .await;
+    assert_eq!(project.status, StatusCode::OK, "{}", project.text);
+    let token = json!({ "name": "board", "scope": "read" });
+    let token = as_admin(&app, &cookie, "POST", "/api/projects/engine/tokens", token).await;
+    let token = format!("Bearer {}", token.body["token"].as_str().unwrap());
+    let status = "/v1/projects/engine/status";
+    let get = async |headers: &[(&str, &str)]| send(&app, "GET", status, headers, None).await;
+    let made_up = [("authorization", "Bearer rdr_made_up")];
+    let right = [("authorization", token.as_str())];
+    assert_eq!(get(&right).await.status, 200);
+    for i in 0..240 {
+        assert_eq!(get(&made_up).await.status, 401, "{i}");
+    }
+    // Every connection that reads is busy.
+    let (let_go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+    for _ in 0..4 {
+        let (db, wait) = (state.db.clone(), wait.clone());
+        let (tell, started) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            db.read(move |_| {
+                let _ = tell.send(());
+                let _ = wait.lock().unwrap().recv();
+                Ok(())
+            })
+            .await
+        });
+        // On a machine with fewer connections the last ones wait.
+        let soon = std::time::Duration::from_millis(500);
+        let _ = tokio::time::timeout(soon, started).await;
+    }
+    let soon = std::time::Duration::from_secs(2);
+    for headers in [&made_up[..], &[("cookie", "roma_session=made-up")], &[]] {
+        let refused = tokio::time::timeout(soon, get(headers)).await;
+        assert_eq!(refused.expect("waited for the database").status, 429);
+    }
+    drop(let_go);
+    // The right ones from the same address go on.
+    assert_eq!(get(&right).await.status, 200);
+    assert_eq!(get(&[("cookie", &cookie)]).await.status, 200);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn what_strangers_get_is_kept_but_never_out_of_date() {
+    let dir = std::env::temp_dir().join(format!("dash-kept-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = Config::for_tests();
+    cfg.database_path = dir.join("t.sqlite3");
+    let app = router(AppState::new(cfg.clone()).unwrap());
+    let cookie = admin(&app).await;
+    let token = setup_project(&app, &cookie, "engine", "public").await;
+    let paths = [
+        "/v1/projects",
+        "/v1/projects/engine/status",
+        "/tests/engine.svg",
+    ];
+    let get = async |path: &str| send(&app, "GET", path, &[], None).await;
+    for path in paths {
+        assert_eq!(get(path).await.status, StatusCode::OK, "{path}");
+    }
+    // A report counts at once.
+    let at = "2026-03-01T10:00:00Z";
+    let r = ingest(&app, &token, &report("engine", &sha('a'), "1", 0, at)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let list = get("/v1/projects").await;
+    assert_eq!(list.body["projects"][0]["status"]["tests"]["total"], 10);
+    assert!(get("/tests/engine.svg").await.text.contains("10 passed"));
+
+    // It is kept: a change this program didn't make isn't seen right away.
+    let change = |sql: &str| {
+        let c = rusqlite::Connection::open(&cfg.database_path).unwrap();
+        c.execute(sql, []).unwrap();
+    };
+    let status = get("/v1/projects/engine/status").await.text;
+    change("UPDATE projects SET name = 'Renamed'");
+    assert_eq!(get("/v1/projects").await.text, list.text);
+    assert_eq!(get("/v1/projects/engine/status").await.text, status);
+
+    // Made private, it is gone for strangers with the next request.
+    let private = json!({ "name": "Engine", "repo": REPO, "visibility": "studio" });
+    let r = as_admin(&app, &cookie, "PUT", "/api/projects/engine", private).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(get(paths[0]).await.body, json!({ "projects": [] }));
+    assert_eq!(get(paths[1]).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(get(paths[2]).await.status, StatusCode::NOT_FOUND);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn strangers_take_turns_on_the_database() {
+    let state = AppState::new(Config::for_tests()).unwrap();
+    let app = router(state.clone());
+    let cookie = admin(&app).await;
+    let token = setup_project(&app, &cookie, "engine", "public").await;
+    let at = "2026-03-01T10:00:00Z";
+    let r = ingest(&app, &token, &report("engine", &sha('a'), "1", 0, at)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let commit = format!("/commits/{}", sha('a'));
+    let engine = "/v1/projects/engine";
+    let ask = |path: String, headers: Vec<(&'static str, String)>| {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let h: Vec<_> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            send(&app, "GET", &path, &h, None).await.status
+        })
+    };
+    for path in [
+        "/history",
+        "/checks",
+        "/status",
+        "/sourcecontrol",
+        commit.as_str(),
+        "/runs/1",
+        "",
+    ] {
+        let path = if path.is_empty() {
+            "/v1/projects".into()
+        } else {
+            format!("{engine}{path}")
+        };
+        let turn = state.strangers.turn().await.unwrap();
+        let mut waits = ask(path.clone(), vec![]);
+        let member = ask(path.clone(), vec![("cookie", cookie.clone())]).await;
+        assert_eq!(member.unwrap(), StatusCode::OK, "{path}");
+        let early = tokio::time::timeout(std::time::Duration::from_millis(50), &mut waits).await;
+        assert!(early.is_err(), "{path} didn't wait its turn");
+        drop(turn);
+        assert_eq!(waits.await.unwrap(), StatusCode::OK, "{path}");
+    }
+}
+
+/// Counting something else, over a shorter time, forgets nothing.
+#[test]
+fn a_flood_of_addresses_does_not_reset_an_hourly_limit() {
+    let limiter = dashboard_server::health::routes::RateLimiter::default();
+    let hour = std::time::Duration::from_secs(3600);
+    assert!(limiter.allow("project", 1, hour));
+    for i in 0..3000 {
+        limiter.allow(&format!("ip:{i}"), 1, std::time::Duration::from_nanos(1));
+    }
+    assert!(!limiter.allow("project", 1, hour));
+}

@@ -198,13 +198,22 @@ ends the program at once.
 `db.read` runs on a connection that can't write (`query_only`), inside one
 transaction, so everything it reads is from one moment. `db.call` runs on the
 one connection that writes; its transactions take the write lock when they
-start. Each has a queue: past 256 waiting, or five seconds in it, the answer
-is 503 with `Retry-After`. When a client hangs up, what it had queued never
-runs and a read that is running stops. Past 16 MB the write-ahead log is
-emptied after a write, which waits up to a second for a moment when nobody reads;
-one long read, such as an export, puts that off, and the log says so. A new
-handler that only reads uses
-`read`; the tests' in-memory database refuses writes there too.
+start. Each has a queue: past 256 waiting, or five seconds in it, the answer is
+503 with `Retry-After`. When a client hangs up, what it had queued never runs
+and a read that is running stops. Past 16 MB the write-ahead log is emptied
+after a write, which waits up to a second for a moment when nobody reads; one
+long read, such as an export, puts that off, and the log says so. A new handler
+that only reads uses `read`; the tests' in-memory database refuses writes there
+too.
+
+Whoever isn't signed in (`health::public::Strangers`) gets 240 requests a
+minute per network for public projects, badges and calendar feeds. Past that a
+made-up token or session isn't even looked up; one that was right before is.
+For projects and badges strangers use one connection at a time, and share one
+copy of the project list and of each project's verdict; a calendar feed is its
+owner's, so it waits for nobody. A copy is dropped as soon as anything is
+written (`db.version`), so a project made private is gone with the next
+request, and after five seconds in any case.
 
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row. Edits send

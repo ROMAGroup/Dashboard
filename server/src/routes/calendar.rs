@@ -2,15 +2,17 @@
 //! any calendar app. The link is a secret: anyone holding it can read the
 //! entries that person can see, so it can be rotated or turned off.
 
+use std::net::SocketAddr;
+
 use axum::Json;
-use axum::extract::{Path, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::auth::{CurrentUser, load_user};
+use crate::auth::{CurrentUser, client_network, load_user};
 use crate::crypto;
 use crate::db::now;
 use crate::error::AppResult;
@@ -123,7 +125,14 @@ pub async fn entry_ics(
     })
 }
 
-pub async fn feed(State(state): State<AppState>, Path(file): Path<String>) -> AppResult<Response> {
+pub async fn feed(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(file): Path<String>,
+) -> AppResult<Response> {
+    let network = client_network(&headers, peer, state.config.trust_proxy);
+    state.strangers.count(&network)?;
     let Some(token) = file.strip_suffix(".ics") else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
