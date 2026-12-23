@@ -42,7 +42,9 @@ fn next_day(d: &str) -> String {
         .unwrap_or_else(|_| ics_date(d))
 }
 
-pub fn calendar(name: &str, host: &str, entries: &[Entry], stamp: &str) -> String {
+/// `more`: some dates are left out. Then the calendar itself says so, today,
+/// since nothing else reaches whoever looks at it in their calendar app.
+pub fn calendar(name: &str, host: &str, entries: &[Entry], more: bool, stamp: &str) -> String {
     let mut lines = vec![
         "BEGIN:VCALENDAR".to_string(),
         "VERSION:2.0".into(),
@@ -50,6 +52,17 @@ pub fn calendar(name: &str, host: &str, entries: &[Entry], stamp: &str) -> Strin
         "CALSCALE:GREGORIAN".into(),
         format!("X-WR-CALNAME:{}", escape(name)),
     ];
+    if more {
+        let today = ics_date(&stamp.chars().take(10).collect::<String>());
+        lines.extend([
+            "BEGIN:VEVENT".into(),
+            format!("UID:left-out@{host}"),
+            format!("DTSTAMP:{}", ics_datetime(stamp)),
+            format!("SUMMARY:{}", escape("Later dates are missing here: there are too many for this calendar. See Dashboard.")),
+            format!("DTSTART;VALUE=DATE:{today}"),
+            "END:VEVENT".into(),
+        ]);
+    }
     for e in entries {
         let Some(start) = e.date_start.as_deref().or(e.date_end.as_deref()) else {
             continue;

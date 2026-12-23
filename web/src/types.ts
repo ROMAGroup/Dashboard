@@ -213,6 +213,8 @@ export interface Entry {
   kind: Kind;
   title: string;
   body: string;
+  // Lists hold only the start of a long text; the entry itself has all of it.
+  body_cut?: boolean;
   date_start: string | null;
   date_end: string | null;
   all_day: boolean;
@@ -265,6 +267,7 @@ export interface EntryDetail {
   entry: Entry;
   comments: Comment[];
   children: Entry[];
+  children_left_out?: boolean;
   history: Activity[];
 }
 

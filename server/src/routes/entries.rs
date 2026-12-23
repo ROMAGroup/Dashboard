@@ -6,6 +6,8 @@ use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderValue;
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -46,6 +48,8 @@ pub struct Entry {
     pub kind: String,
     pub title: String,
     pub body: String,
+    /// Only the start of `body` is here: lists leave the rest out.
+    pub body_cut: bool,
     pub date_start: Option<String>,
     pub date_end: Option<String>,
     pub all_day: bool,
@@ -76,13 +80,26 @@ const SELECT: &str = "SELECT e.id, e.kind, e.title, e.body, e.date_start, e.date
     e.google_event_id, e.created_by, cu.name, e.created_at, uu.name, e.updated_at, e.archived_at
     FROM entries e LEFT JOIN users cu ON cu.id = e.created_by LEFT JOIN users uu ON uu.id = e.updated_by";
 
+/// How much of each text a list sends, and how much it sends in all.
+const LIST_BODY_CHARS: usize = 2000;
+const LIST_BYTES: usize = 4 * 1024 * 1024;
+const ONLY_THE_START: &str =
+    "That is only the start of the text. Open the entry and edit it there.";
+
+/// What a list sends of a text.
+fn start_of(body: &str) -> &str {
+    let end = body.char_indices().nth(LIST_BODY_CHARS);
+    &body[..end.map_or(body.len(), |(end, _)| end)]
+}
+
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let data: String = r.get(14)?;
     Ok(Entry {
         id: r.get(0)?,
         kind: r.get(1)?,
         title: r.get(2)?,
-        body: r.get(3)?,
+        body: String::from_utf8_lossy(r.get_ref(3)?.as_bytes()?).into_owned(),
+        body_cut: false,
         date_start: r.get(4)?,
         date_end: r.get(5)?,
         all_day: r.get(6)?,
@@ -261,8 +278,26 @@ pub fn query_entries(
     conn: &Connection,
     user: &CurrentUser,
     q: &ListQuery,
-) -> AppResult<Vec<Entry>> {
-    let mut sql = format!("{SELECT} WHERE {}", user.visibility_sql("e"));
+) -> AppResult<(Vec<Entry>, bool)> {
+    query_within(conn, user, q, LIST_BYTES)
+}
+
+/// The entries, and whether there are more than `q.limit` or `max_bytes`
+/// lets through.
+fn query_within(
+    conn: &Connection,
+    user: &CurrentUser,
+    q: &ListQuery,
+    max_bytes: usize,
+) -> AppResult<(Vec<Entry>, bool)> {
+    // One character more than is sent, four bytes at most each, tells whether
+    // there is more. As bytes, because on text SQLite stops at a NUL.
+    let body = format!(
+        "substr(CAST(e.body AS BLOB), 1, {})",
+        (LIST_BODY_CHARS + 1) * 4
+    );
+    let select = SELECT.replace("e.body", &body);
+    let mut sql = format!("{select} WHERE {}", user.visibility_sql("e"));
     let mut args: Vec<SqlValue> = vec![];
     fn push(sql: &mut String, args: &mut Vec<SqlValue>, cond: &str, v: SqlValue) {
         args.push(v);
@@ -281,7 +316,7 @@ pub fn query_entries(
             .filter(|k| KINDS.contains(k))
             .collect();
         if ks.is_empty() {
-            return Ok(vec![]);
+            return Ok((vec![], false));
         }
         let quoted: Vec<String> = ks.iter().map(|k| format!("'{k}'")).collect();
         sql.push_str(&format!(" AND e.kind IN ({})", quoted.join(",")));
@@ -387,25 +422,47 @@ pub fn query_entries(
         _ => " ORDER BY e.pinned DESC, e.updated_at DESC, e.id DESC",
     });
     let limit = q.limit.unwrap_or(500).clamp(1, 2000);
-    sql.push_str(&format!(" LIMIT {limit}"));
+    sql.push_str(&format!(" LIMIT {}", limit + 1));
 
     let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt
-        .query_map(params_from_iter(args.iter()), from_row)?
-        .collect::<Result<Vec<_>, _>>()?;
-    hydrate(conn, user, &mut rows, 60)?;
-    Ok(rows)
+    let mut entries = vec![];
+    let (mut bytes, mut left_out) = (0, false);
+    let mut rows = stmt.query(params_from_iter(args.iter()))?;
+    while let Some(r) = rows.next()? {
+        if entries.len() as i64 == limit {
+            left_out = true;
+            break;
+        }
+        let mut e = from_row(r)?;
+        let end = start_of(&e.body).len();
+        e.body_cut = end < e.body.len();
+        e.body.truncate(end);
+        bytes += e.title.len() + e.body.len() + r.get_ref(14)?.as_str().map_or(0, str::len);
+        if bytes > max_bytes && !entries.is_empty() {
+            left_out = true;
+            break;
+        }
+        entries.push(e);
+    }
+    hydrate(conn, user, &mut entries, 60)?;
+    Ok((entries, left_out))
 }
 
 pub async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
     Query(q): Query<ListQuery>,
-) -> AppResult<Json<Vec<Entry>>> {
-    state
+) -> AppResult<Response> {
+    let (entries, left_out) = state
         .db
-        .call(move |conn| Ok(Json(query_entries(conn, &user, &q)?)))
-        .await
+        .read(move |conn| query_within(conn, &user, &q, LIST_BYTES))
+        .await?;
+    let mut res = Json(entries).into_response();
+    if left_out {
+        res.headers_mut()
+            .insert("x-roma-left-out", HeaderValue::from_static("1"));
+    }
+    Ok(res)
 }
 
 pub async fn detail(
@@ -415,7 +472,7 @@ pub async fn detail(
 ) -> AppResult<Json<Value>> {
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let entry = load_entry(conn, &user, id)?;
             let mut stmt = conn.prepare(
                 "SELECT c.id, c.body, c.created_at, c.user_id, u.name FROM comments c
@@ -434,13 +491,13 @@ pub async fn detail(
                     }))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            let children = query_entries(conn, &user, &ListQuery { parent: Some(id), sort: Some("date".into()), ..Default::default() })?;
+            let (children, more) = query_entries(conn, &user, &ListQuery { parent: Some(id), sort: Some("date".into()), ..Default::default() })?;
             let history = crate::routes::activity::query(conn, &user, &crate::routes::activity::ActivityQuery {
                 entry: Some(id),
                 limit: Some(100),
                 ..Default::default()
             })?;
-            Ok(Json(json!({ "entry": entry, "comments": comments, "children": children, "history": history })))
+            Ok(Json(json!({ "entry": entry, "comments": comments, "children": children, "children_left_out": more, "history": history })))
         })
         .await
 }
@@ -448,7 +505,7 @@ pub async fn detail(
 pub async fn tags(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let sql = format!(
                 "SELECT t.tag, COUNT(*) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
                  WHERE e.archived_at IS NULL AND {} GROUP BY t.tag ORDER BY COUNT(*) DESC, t.tag LIMIT 500",
@@ -472,6 +529,9 @@ pub struct EntryInput {
     pub title: String,
     #[serde(default)]
     pub body: String,
+    /// Sent back from a list, which held only the start of the text.
+    #[serde(default)]
+    pub body_cut: bool,
     #[serde(default)]
     pub date_start: Option<String>,
     #[serde(default)]
@@ -716,6 +776,9 @@ pub fn validate(
     let title = input.title.trim().to_string();
     if title.is_empty() || title.chars().count() > 200 {
         return Err(AppError::bad("Give it a title up to 200 characters."));
+    }
+    if input.body_cut {
+        return Err(AppError::bad(ONLY_THE_START));
     }
     if input.body.len() > 100_000 {
         return Err(AppError::bad("That text is too long (100 KB max)."));
@@ -978,6 +1041,11 @@ pub async fn update(
                         old.updated_by_name.clone().unwrap_or_else(|| "Someone".into())
                     )));
                 }
+            // Whoever took it from a list, and lost `body_cut` on the way.
+            let start = start_of(&old.body);
+            if start.len() < old.body.len() && input.body.trim() == start.trim() {
+                return Err(AppError::bad(ONLY_THE_START));
+            }
             let c = validate(conn, &user, &old.kind, &input)?;
             // Goals from before this check can already be in a circle: those
             // can still be edited.

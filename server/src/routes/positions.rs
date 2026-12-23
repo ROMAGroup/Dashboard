@@ -120,7 +120,7 @@ fn load_positions(conn: &Connection) -> AppResult<Vec<PositionOut>> {
 pub async fn list(State(state): State<AppState>, _user: CurrentUser) -> AppResult<Json<Value>> {
     state
         .db
-        .call(|conn| Ok(Json(json!({ "positions": load_positions(conn)? }))))
+        .read(|conn| Ok(Json(json!({ "positions": load_positions(conn)? }))))
         .await
 }
 

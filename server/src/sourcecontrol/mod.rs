@@ -204,9 +204,10 @@ pub async fn summary(
     viewer: Viewer,
     Path(slug): Path<String>,
 ) -> AppResult<Response> {
+    let _turn = viewer.turn(&state).await?;
     state
         .db
-        .call(move |c| {
+        .read(move |c| {
             let p = visible(c, &viewer, &slug)?;
             let mut v = analyze(c, &p, Utc::now())?;
             if !viewer.is_inside(&p) {
@@ -238,9 +239,10 @@ pub async fn node(
         "server" => ScKind::Server,
         _ => return Err(AppError::NotFound),
     };
+    let _turn = viewer.turn(&state).await?;
     state
         .db
-        .call(move |c| {
+        .read(move |c| {
             let p = visible(c, &viewer, &slug)?;
             let now = Utc::now();
             let nodes = load_nodes(c, p.id)?;
@@ -391,7 +393,7 @@ pub async fn ingest(
     let (hash, slug) = (crypto::hash_token(&token), snap.project.clone());
     let found = state
         .db
-        .call(move |c| {
+        .read(move |c| {
             let row: Option<(i64, i64)> = c
                 .query_row(
                     "SELECT id, project_id FROM project_tokens

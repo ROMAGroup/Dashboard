@@ -361,34 +361,45 @@ impl FromRequestParts<AppState> for CurrentUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let hash = session_hash(state, &parts.headers)?;
-        state
+        let session = hash.clone();
+        let (user, expires_at) = state
             .db
-            .call(move |conn| {
+            .read(move |conn| {
                 let found = conn
                     .query_row(
-                        "SELECT user_id, expires_at FROM sessions WHERE token_hash = ?1",
-                        [&hash],
+                        "SELECT user_id, expires_at FROM sessions WHERE token_hash = ?1 AND expires_at > ?2",
+                        [&session, &now()],
                         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
                     )
                     .optional()?;
-                let Some((user_id, expires_at)) = found else { return Err(AppError::Unauthorized) };
-                let now_s = now();
-                if expires_at <= now_s {
-                    conn.execute("DELETE FROM sessions WHERE token_hash = ?1", [&hash])?;
+                let Some((user_id, expires_at)) = found else {
                     return Err(AppError::Unauthorized);
-                }
-                // Slide the expiry when less than half the lifetime remains.
-                let half = ts(chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS / 2));
-                if expires_at < half {
-                    let new_exp = ts(chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS));
+                };
+                let user = load_user(conn, user_id)?.ok_or(AppError::Unauthorized)?;
+                Ok((user, expires_at))
+            })
+            .await?;
+        state.strangers.is_good(&hash);
+        // Slide the expiry when less than half the lifetime remains.
+        let half = ts(chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS / 2));
+        if expires_at < half {
+            let longer = state
+                .db
+                .call(move |conn| {
+                    let until = ts(chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS));
                     conn.execute(
                         "UPDATE sessions SET expires_at = ?1, last_seen_at = ?2 WHERE token_hash = ?3",
-                        params![new_exp, now_s, hash],
+                        params![until, now(), hash],
                     )?;
-                }
-                load_user(conn, user_id)?.ok_or(AppError::Unauthorized)
-            })
-            .await
+                    Ok(())
+                })
+                .await;
+            // The session is good for days: the next request tries again.
+            if let Err(e) = longer {
+                tracing::warn!(?e, "a session was not extended");
+            }
+        }
+        Ok(user)
     }
 }
 
@@ -731,10 +742,19 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -
     peer
 }
 
-/// `client_ip` as the network that requests are counted under.
+/// `client_ip` as the network that uploads are counted under. Not all that
+/// one customer may have: refusals count here, and a neighbour's shouldn't.
 pub fn client_network(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> String {
     client_ip(headers, Some(peer.ip()), trust_proxy)
         .map(network)
+        .unwrap_or_default()
+}
+
+/// The same for visitors who aren't signed in: all that one customer may
+/// have, or changing addresses would get round their limit.
+pub fn visitor_network(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> String {
+    client_ip(headers, Some(peer.ip()), trust_proxy)
+        .map(wide_network)
         .unwrap_or_default()
 }
 
@@ -940,7 +960,7 @@ mod tests {
         assert_ne!(net("2001:db8:1:1::1"), net("2001:db8:1:2::1"));
         assert_eq!(net("::ffff:192.0.2.1"), net("192.0.2.1"));
         assert_ne!(net("192.0.2.1"), net("192.0.2.2"));
-        // For uploads and public pages too.
+        // For uploads too.
         let peer = "127.0.0.1:1".parse().unwrap();
         let [one, two] = ["2001:db8:1:1::1", "2001:db8:1:1:ffff::9"].map(|from| {
             let mut h = HeaderMap::new();

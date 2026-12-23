@@ -50,7 +50,7 @@ pub async fn list(
 ) -> AppResult<Json<Vec<TeamOut>>> {
     state
         .db
-        .call(|conn| {
+        .read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, name, kind, description, color, followed_tags FROM teams ORDER BY name COLLATE NOCASE",
             )?;
@@ -137,7 +137,7 @@ pub async fn create(
     let t = clean(input)?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             conn.execute(
                 "INSERT INTO teams (name, kind, description, color, followed_tags, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![t.name, t.kind, t.description, t.color, t.tags_json, now()],
@@ -170,7 +170,7 @@ pub async fn update(
     let t = clean(input)?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let n = conn.execute(
                 "UPDATE teams SET name = ?1, kind = ?2, description = ?3, color = ?4, followed_tags = ?5 WHERE id = ?6",
                 params![t.name, t.kind, t.description, t.color, t.tags_json, id],
@@ -241,7 +241,7 @@ pub async fn set_member(
         .ok_or_else(|| AppError::bad("Team role must be lead or member."))?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let team: String =
                 conn.query_row("SELECT name FROM teams WHERE id = ?1", [id], |r| r.get(0))?;
             let who: String = conn.query_row(
@@ -288,7 +288,7 @@ pub async fn remove_member(
     }
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let team: String =
                 conn.query_row("SELECT name FROM teams WHERE id = ?1", [id], |r| r.get(0))?;
             let who: String =

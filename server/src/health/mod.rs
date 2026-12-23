@@ -11,6 +11,7 @@ pub mod badge;
 pub mod engine;
 pub mod oidc;
 pub mod policy;
+pub mod public;
 pub mod routes;
 pub mod seed;
 pub mod store;

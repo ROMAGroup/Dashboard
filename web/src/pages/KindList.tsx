@@ -8,7 +8,7 @@ import type { Entry, Kind } from "../types";
 import { EntryRow } from "../components/EntryRow";
 import { Segmented } from "../components/inputs";
 import { PageHeader, Section } from "../components/Page";
-import { Button, Empty, Skeleton } from "../components/ui";
+import { Button, Empty, LeftOut, Skeleton } from "../components/ui";
 
 const LEADS: Partial<Record<Kind, string>> = {
   note: "Decisions in progress, ideas and things worth remembering.",
@@ -30,7 +30,7 @@ export function KindList({ kind }: { kind: Kind }) {
   if (isMeeting) {
     params.set("sort", when === "upcoming" ? "date" : "-date");
   }
-  const { data, loading } = useQuery<Entry[]>(withLens(`/entries?${params}${isMeeting ? dayParams(from, to) : ""}`));
+  const { data, loading, leftOut } = useQuery<Entry[]>(withLens(`/entries?${params}${isMeeting ? dayParams(from, to) : ""}`));
   const tags = useQuery<{ tag: string; count: number }[]>("/tags").data ?? [];
   const items = (data ?? []).filter((e) => !isMeeting || inDays(e, from, to));
   const openActions = isMeeting ? items.flatMap((m) => (m.data.action_items ?? []).filter((a: { done: boolean }) => !a.done).map(() => m)) : [];
@@ -73,6 +73,7 @@ export function KindList({ kind }: { kind: Kind }) {
       {isMeeting && when === "past" && openActions.length > 0 && (
         <p className="form-note">{openActions.length} action item{openActions.length === 1 ? " is" : "s are"} still open from past meetings.</p>
       )}
+      <LeftOut when={leftOut} />
       {loading && !data ? (
         <Skeleton rows={6} />
       ) : items.length === 0 ? (

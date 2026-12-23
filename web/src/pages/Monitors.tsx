@@ -6,11 +6,11 @@ import { timeAgo } from "../lib/dates";
 import type { Entry } from "../types";
 import { Delta, fmtNum } from "../components/EntryPanel";
 import { PageHeader } from "../components/Page";
-import { Button, Empty, Skeleton, StatusBadge, TrendChart, toast } from "../components/ui";
+import { Button, Empty, LeftOut, Skeleton, StatusBadge, toast, TrendChart } from "../components/ui";
 
 export function Monitors() {
   const { withLens, openNew, can, lens } = useApp();
-  const { data, loading } = useQuery<Entry[]>(withLens("/entries?kind=monitor&sort=title"));
+  const { data, loading, leftOut } = useQuery<Entry[]>(withLens("/entries?kind=monitor&sort=title"));
   const items = data ?? [];
   return (
     <div className="page">
@@ -25,6 +25,7 @@ export function Monitors() {
           )
         }
       />
+      <LeftOut when={leftOut} />
       {loading && !data ? (
         <Skeleton rows={5} />
       ) : items.length === 0 ? (

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::activity::{self, Act};
 use crate::auth::CurrentUser;
-use crate::db::{now, ts};
+use crate::db::{Db, now, ts};
 use crate::error::{AppError, AppResult};
 use crate::routes::positions::ensure_can_seat;
 
@@ -185,7 +185,7 @@ pub async fn list_bodies(
 ) -> AppResult<Json<Value>> {
     state
         .db
-        .call(|conn| Ok(Json(json!({ "bodies": load_bodies(conn)? }))))
+        .read(|conn| Ok(Json(json!({ "bodies": load_bodies(conn)? }))))
         .await
 }
 
@@ -697,20 +697,29 @@ fn public_title(m: &Row) -> String {
 /// electorate has voted on, and applies passed motions. Runs before every
 /// motion read and write, so no background job is needed.
 pub fn settle(conn: &mut Connection) -> AppResult<()> {
-    let n = now();
-    let due: Vec<Row> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {ROW_COLS} FROM motions m WHERE status = 'open' AND (closes_at <= ?1
-               OR (SELECT COUNT(*) FROM votes v WHERE v.motion_id = m.id) >= json_array_length(m.electorate))"
-        ))?;
-        stmt.query_map([&n], row)?.collect::<Result<_, _>>()?
-    };
-    for m in due {
+    for m in due(conn)? {
         let tx = conn.transaction()?;
         close(&tx, &m)?;
         tx.commit()?;
     }
     Ok(())
+}
+
+fn due(conn: &Connection) -> AppResult<Vec<Row>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ROW_COLS} FROM motions m WHERE status = 'open' AND (closes_at <= ?1
+           OR (SELECT COUNT(*) FROM votes v WHERE v.motion_id = m.id) >= json_array_length(m.electorate))"
+    ))?;
+    let due = stmt.query_map([now()], row)?.collect::<Result<_, _>>()?;
+    Ok(due)
+}
+
+/// Before a read: writes only when a vote has really ended.
+pub async fn settle_first(db: &Db) -> AppResult<()> {
+    if db.read(|conn| Ok(due(conn)?.is_empty())).await? {
+        return Ok(());
+    }
+    db.call(settle).await
 }
 
 fn close(tx: &Transaction, m: &Row) -> AppResult<()> {
@@ -1095,10 +1104,10 @@ fn to_out(conn: &Connection, user: &CurrentUser, m: Row) -> AppResult<MotionOut>
 
 /// Motions this person may see, newest first (the 200 most recent).
 pub async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    settle_first(&state.db).await?;
     state
         .db
-        .call(move |conn| {
-            settle(conn)?;
+        .read(move |conn| {
             let rows: Vec<Row> = {
                 let mut stmt = conn.prepare(&format!(
                     "SELECT {ROW_COLS} FROM motions ORDER BY COALESCE(opened_at, created_at) DESC, id DESC LIMIT 200"
@@ -1496,12 +1505,10 @@ pub fn waiting_on(conn: &Connection, user_id: i64) -> AppResult<BTreeSet<i64>> {
 
 /// How many open motions are waiting for this person's vote.
 pub async fn waiting(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    settle_first(&state.db).await?;
     state
         .db
-        .call(move |conn| {
-            settle(conn)?;
-            Ok(Json(json!({ "ids": waiting_on(conn, user.id)? })))
-        })
+        .read(move |conn| Ok(Json(json!({ "ids": waiting_on(conn, user.id)? }))))
         .await
 }
 

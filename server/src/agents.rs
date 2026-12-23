@@ -370,7 +370,7 @@ pub async fn latest(State(state): State<AppState>, _user: CurrentUser) -> AppRes
     let configured = state.config.health.agent_scores_repo.is_some();
     let row = state
         .db
-        .call(|c| {
+        .read(|c| {
             Ok(c.query_row(
                 "SELECT received_at, source_repo, body FROM agent_score_snapshots ORDER BY id DESC LIMIT 1",
                 [],

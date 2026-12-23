@@ -34,6 +34,7 @@ import {
   Dot,
   ErrorNote,
   IconButton,
+  LeftOut,
   Menu,
   MenuItem,
   Progress,
@@ -309,7 +310,7 @@ function EntryView({ id, editing, setEditing }: { id: number; editing: boolean; 
 
       <div className="panel-body">
         {(e.kind === "meeting" || e.kind === "event") && <WhereWho e={e} />}
-        {e.kind === "goal" && <GoalBody e={e} children={data.children} onToggle={(i) => toggleItem("key_results", i)} busy={busy} />}
+        {e.kind === "goal" && <GoalBody e={e} children={data.children} more={!!data.children_left_out} onToggle={(i) => toggleItem("key_results", i)} busy={busy} />}
         {e.kind === "monitor" && <MonitorBody e={e} />}
         {e.kind === "info" && <InfoBody e={e} />}
         {(e.kind === "milestone" || e.kind === "goal") && e.data.owner && (
@@ -436,7 +437,7 @@ function Checklist({ items, canEdit, onToggle }: { items: ChecklistItem[]; canEd
   );
 }
 
-function GoalBody({ e, children, onToggle }: { e: Entry; children: Entry[]; onToggle: (i: number) => void; busy: boolean }) {
+function GoalBody({ e, children, more, onToggle }: { e: Entry; children: Entry[]; more: boolean; onToggle: (i: number) => void; busy: boolean }) {
   const krs: ChecklistItem[] = e.data.key_results ?? [];
   const { openNew } = useApp();
   return (
@@ -463,6 +464,7 @@ function GoalBody({ e, children, onToggle }: { e: Entry; children: Entry[]; onTo
             </Button>
           )}
         </div>
+        <LeftOut when={more} />
         {children.length ? (
           <div className="rows">{children.map((c) => <EntryRow key={c.id} e={c} showKind={false} />)}</div>
         ) : (

@@ -71,7 +71,15 @@ pub fn query(
     }
     if let Some(id) = q.actor {
         args.push(SqlValue::Integer(id));
-        filters.push_str(&format!(" AND a.actor_id = ?{}", args.len()));
+        // The `+` keeps SQLite off this column's index where a team or an
+        // entry narrows it down more: it can't tell, and reads everything a
+        // busy person did instead (109 ms, not 0.8, at 300,000 rows).
+        let plus = if q.team.is_some() || q.entry.is_some() {
+            "+"
+        } else {
+            ""
+        };
+        filters.push_str(&format!(" AND {plus}a.actor_id = ?{}", args.len()));
     }
     if let Some(b) = q.before {
         args.push(SqlValue::Integer(b));
@@ -142,6 +150,6 @@ pub async fn list(
 ) -> AppResult<Json<Vec<ActivityRow>>> {
     state
         .db
-        .call(move |conn| Ok(Json(query(conn, &user, &q)?)))
+        .read(move |conn| Ok(Json(query(conn, &user, &q)?)))
         .await
 }

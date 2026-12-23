@@ -39,7 +39,7 @@ pub async fn list(
     let admin = user.can("people.manage");
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, name, email, title, role, disabled, last_login_at, created_at FROM users ORDER BY name COLLATE NOCASE",
             )?;
@@ -217,7 +217,7 @@ pub async fn create_invite(
     let origin = state.config.public_origin.clone();
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             ensure_can_grant(conn, &user, &role)?;
             if let Some(e) = &email {
                 let taken: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE email = ?1)", [e], |r| r.get(0))?;
@@ -244,7 +244,7 @@ pub async fn list_invites(
     user.require("people.manage")?;
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT i.id, i.email, i.role, i.created_at, i.expires_at, u.name, r.name
                  FROM invites i JOIN users u ON u.id = i.created_by LEFT JOIN users r ON r.id = i.reset_user_id
@@ -276,7 +276,7 @@ pub async fn revoke_invite(
     user.require("people.manage")?;
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let n = conn.execute(
                 "DELETE FROM invites WHERE id = ?1 AND used_at IS NULL",
                 [id],
@@ -307,7 +307,7 @@ pub async fn reset_link(
     let origin = state.config.public_origin.clone();
     state
         .db
-        .call(move |conn| {
+        .write(move |conn| {
             let (name, role, disabled): (String, String, bool) = conn.query_row(
                 "SELECT name, role, disabled FROM users WHERE id = ?1",
                 [id],

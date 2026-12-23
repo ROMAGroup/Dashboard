@@ -1,10 +1,16 @@
-//! SQLite access. One connection behind a mutex is plenty for a studio-sized
-//! team; work runs on the blocking pool so it never stalls the async runtime.
+//! SQLite access. One connection writes and a few only read, which the
+//! write-ahead log lets them do at the same time. Each has a queue with an
+//! end: past it, or after a few seconds in it, the answer is "busy" instead
+//! of an ever longer wait. Work runs on the blocking pool so it never stalls
+//! the async runtime.
 
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use tokio::sync::Semaphore;
 
 use crate::error::{AppError, AppResult};
 
@@ -21,31 +27,248 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("../migrations/0010_move_motions.sql")),
     (11, include_str!("../migrations/0011_google_events.sql")),
     (12, include_str!("../migrations/0012_known_places.sql")),
+    (13, include_str!("../migrations/0013_indexes.sql")),
 ];
 
+/// How many may wait for a connection, and how long.
+#[derive(Clone, Copy)]
+pub struct Queue {
+    pub waiting: usize,
+    pub wait: Duration,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Queue {
+            waiting: 256,
+            wait: Duration::from_secs(5),
+        }
+    }
+}
+
+/// Some connections and the queue for them.
+struct Lane {
+    free: Mutex<Vec<Connection>>,
+    freed: Condvar,
+    slots: Arc<Semaphore>,
+    waiting: AtomicUsize,
+    queue: Queue,
+}
+
+/// A connection in use. It goes back however the work ends.
+struct Lent<'a>(&'a Lane, Option<Connection>);
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.1.take() {
+            self.0.free().push(conn);
+            self.0.freed.notify_one();
+        }
+    }
+}
+
+impl Lane {
+    fn new(conns: Vec<Connection>, queue: Queue) -> Arc<Self> {
+        Arc::new(Lane {
+            slots: Arc::new(Semaphore::new(conns.len())),
+            free: Mutex::new(conns),
+            freed: Condvar::new(),
+            waiting: AtomicUsize::new(0),
+            queue,
+        })
+    }
+
+    fn free(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+        self.free.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Blocks until a connection is free, then runs `f` with it.
+    fn with<R>(&self, f: impl FnOnce(&mut Connection) -> AppResult<R>) -> AppResult<R> {
+        let mut free = self.free();
+        let conn = loop {
+            match free.pop() {
+                Some(c) => break c,
+                None => free = self.freed.wait(free).unwrap_or_else(|p| p.into_inner()),
+            }
+        };
+        drop(free);
+        let mut lent = Lent(self, Some(conn));
+        match &mut lent.1 {
+            Some(conn) => f(conn),
+            None => Err(AppError::internal("no database connection")),
+        }
+    }
+
+    /// Waits in the queue, then runs `f` on the blocking pool. When the
+    /// request is dropped, work still queued never runs, and `gone` is set
+    /// for work that is running.
+    async fn run<R: Send + 'static>(
+        self: &Arc<Self>,
+        gone: Arc<AtomicBool>,
+        f: impl FnOnce(&mut Connection) -> AppResult<R> + Send + 'static,
+    ) -> AppResult<R> {
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        struct Gone(Arc<AtomicBool>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let ahead = self.waiting.fetch_add(1, Ordering::SeqCst);
+        let waiting = Waiting(&self.waiting);
+        if ahead >= self.queue.waiting {
+            return Err(AppError::Busy);
+        }
+        let slot = tokio::time::timeout(self.queue.wait, self.slots.clone().acquire_owned())
+            .await
+            .map_err(|_| AppError::Busy)?
+            .map_err(AppError::internal)?;
+        drop(waiting);
+        let lane = self.clone();
+        let _gone = Gone(gone);
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            lane.with(f)
+        })
+        .await
+        .map_err(|e| AppError::internal(format!("db task: {e}")))?
+    }
+}
+
+struct Inner {
+    writer: Arc<Lane>,
+    /// `None` for an in-memory database, which only one connection can see.
+    readers: Option<Arc<Lane>>,
+    /// The file, and who may read all of it now: one long read at a time.
+    path: PathBuf,
+    extra: Arc<Semaphore>,
+    /// Goes up after everything that may have changed something.
+    writes: AtomicU64,
+    /// Size of the write-ahead log at which to empty it next.
+    empty_at: AtomicU64,
+}
+
+/// SQLite starts its log again at the front only at a moment when nobody
+/// reads from it. With readers that overlap there is none, and it would grow
+/// for as long as they do, so past this size the writer waits for one.
+const LOG_BYTES: u64 = 16 << 20;
+/// How long it waits, with everyone who wants to write. Reads take a few
+/// milliseconds, hundreds on a busy machine, and it waits for two in a row.
+const LOG_WAIT: Duration = Duration::from_secs(1);
+/// How long a connection waits for another program's lock.
+const BUSY: Duration = Duration::from_secs(5);
+
+impl Inner {
+    fn bound_log(&self, conn: &Connection) -> AppResult<()> {
+        let mut log = self.path.clone().into_os_string();
+        log.push("-wal");
+        // An in-memory database has none.
+        let size = std::fs::metadata(log).map_or(0, |m| m.len());
+        if size < LOG_BYTES {
+            self.empty_at.store(LOG_BYTES, Ordering::Relaxed);
+            return Ok(());
+        }
+        if size < self.empty_at.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        conn.busy_timeout(LOG_WAIT)?;
+        let blocked = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0));
+        conn.busy_timeout(BUSY)?;
+        if blocked? {
+            tracing::warn!(
+                bytes = size,
+                "a long read, such as an export, keeps the write-ahead log from being emptied"
+            );
+            // Not a wait for every write from now on.
+            self.empty_at.store(size + LOG_BYTES, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
-pub struct Db(Arc<Mutex<Connection>>);
+pub struct Db(Arc<Inner>);
+
+fn open_reader(path: &Path) -> AppResult<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(BUSY)?;
+    conn.pragma_update(None, "query_only", true)?;
+    Ok(conn)
+}
+
+/// See `Db::extra_reader`.
+pub struct ExtraReader {
+    conn: Connection,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl ExtraReader {
+    /// Blocks. All that `f` reads is from one moment.
+    pub fn read<R>(&self, f: impl FnOnce(&Connection) -> AppResult<R>) -> AppResult<R> {
+        f(&*self.conn.unchecked_transaction()?)
+    }
+}
 
 impl Db {
     pub fn open(path: &Path) -> AppResult<Self> {
-        let conn = if path.as_os_str() == ":memory:" {
+        Self::open_with(path, Queue::default())
+    }
+
+    pub fn open_with(path: &Path, queue: Queue) -> AppResult<Self> {
+        let in_memory = path.as_os_str() == ":memory:";
+        let mut conn = if in_memory {
             Connection::open_in_memory()?
         } else {
             Connection::open(path)?
         };
+        // Takes the write lock at the start of a transaction, so one that
+        // reads first can't find at its first write that another program
+        // changed what it read.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        conn.busy_timeout(BUSY)?;
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;",
+             PRAGMA synchronous = NORMAL;",
         )?;
-        let db = Db(Arc::new(Mutex::new(conn)));
+        // What is left of a large one, once it has started again.
+        conn.pragma_update(None, "journal_size_limit", LOG_BYTES as i64 / 2)?;
+        let mut db = Self::from_writer(conn, queue);
         db.migrate()?;
+        if !in_memory {
+            let cores = std::thread::available_parallelism().map_or(2, usize::from);
+            let readers = (0..cores.clamp(2, 4))
+                .map(|_| open_reader(path))
+                .collect::<AppResult<Vec<_>>>()?;
+            if let Some(inner) = Arc::get_mut(&mut db.0) {
+                inner.path = path.to_path_buf();
+                inner.readers = Some(Lane::new(readers, queue));
+            }
+        }
         Ok(db)
     }
 
+    fn from_writer(conn: Connection, queue: Queue) -> Self {
+        Db(Arc::new(Inner {
+            writer: Lane::new(vec![conn], queue),
+            readers: None,
+            path: PathBuf::new(),
+            extra: Arc::new(Semaphore::new(1)),
+            writes: AtomicU64::new(0),
+            empty_at: AtomicU64::new(LOG_BYTES),
+        }))
+    }
+
     fn migrate(&self) -> AppResult<()> {
-        let mut conn = self.lock();
+        self.with(Self::migrate_conn)
+    }
+
+    fn migrate_conn(conn: &mut Connection) -> AppResult<()> {
         let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // Rebuilding a table other tables point at needs foreign keys off,
         // which SQLite allows only outside a transaction. Each migration is
@@ -77,25 +300,92 @@ impl Db {
         Ok(())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Run `f` with the connection on the blocking thread pool.
+    /// Runs `f` with the connection that writes. What only reads belongs in
+    /// `read`, where it holds nobody up.
     pub async fn call<F, R>(&self, f: F) -> AppResult<R>
     where
         F: FnOnce(&mut Connection) -> AppResult<R> + Send + 'static,
         R: Send + 'static,
     {
-        let db = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut conn = db.lock();
-            f(&mut conn)
+        let inner = self.0.clone();
+        self.0
+            .writer
+            .run(Arc::default(), move |conn| {
+                let done = f(conn);
+                inner.writes.fetch_add(1, Ordering::SeqCst);
+                if let Err(e) = inner.bound_log(conn) {
+                    tracing::warn!(?e, "can't empty the write-ahead log");
+                }
+                done
+            })
+            .await
+    }
+
+    /// `call` in one transaction: all that `f` writes stays, its history row
+    /// included, or none of it.
+    pub async fn write<F, R>(&self, f: F) -> AppResult<R>
+    where
+        F: FnOnce(&Connection) -> AppResult<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let done = f(&tx)?;
+            tx.commit()?;
+            Ok(done)
         })
         .await
-        .map_err(|e| AppError::internal(format!("db task: {e}")))?
+    }
+
+    /// Runs `f` with a connection that can't write. All it reads is from one
+    /// moment, whatever is written meanwhile. It stops when the request does.
+    pub async fn read<F, R>(&self, f: F) -> AppResult<R>
+    where
+        F: FnOnce(&Connection) -> AppResult<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let gone = Arc::<AtomicBool>::default();
+        let stop = gone.clone();
+        let snapshot = move |conn: &mut Connection| {
+            conn.progress_handler(10_000, Some(move || stop.load(Ordering::Relaxed)))?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+            let done = f(&tx);
+            drop(tx);
+            conn.progress_handler(0, None::<fn() -> bool>)?;
+            done
+        };
+        match &self.0.readers {
+            Some(readers) => readers.run(gone, snapshot).await,
+            None => {
+                let only_read = move |conn: &mut Connection| {
+                    conn.pragma_update(None, "query_only", true)?;
+                    let done = snapshot(conn);
+                    conn.pragma_update(None, "query_only", false)?;
+                    done
+                };
+                self.0.writer.run(gone, only_read).await
+            }
+        }
+    }
+
+    /// A connection of its own for one long read, so that it holds none of the
+    /// others while a client takes its time. `None` for an in-memory database.
+    pub async fn extra_reader(&self) -> AppResult<Option<ExtraReader>> {
+        if self.0.readers.is_none() {
+            return Ok(None);
+        }
+        let slot = self.0.extra.clone().try_acquire_owned();
+        let _slot = slot.map_err(|_| AppError::Busy)?;
+        let path = self.0.path.clone();
+        let conn = tokio::task::spawn_blocking(move || open_reader(&path)).await;
+        let conn = conn.map_err(|e| AppError::internal(format!("db task: {e}")))??;
+        Ok(Some(ExtraReader { conn, _slot }))
+    }
+
+    /// Changes whenever the data may have: what was worked out from it before
+    /// is good as long as this stays the same.
+    pub fn version(&self) -> u64 {
+        self.0.writes.load(Ordering::SeqCst)
     }
 
     /// Moves everything out of the write-ahead log into the database file, so
@@ -112,8 +402,9 @@ impl Db {
 
     /// Synchronous access for CLI commands and tests.
     pub fn with<R>(&self, f: impl FnOnce(&mut Connection) -> AppResult<R>) -> AppResult<R> {
-        let mut conn = self.lock();
-        f(&mut conn)
+        let done = self.0.writer.with(f);
+        self.0.writes.fetch_add(1, Ordering::SeqCst);
+        done
     }
 }
 
@@ -178,9 +469,9 @@ mod tests {
         let before_others = others.map(|q| rows(&conn, q));
         assert!(before.len() >= 6 && before_others.iter().all(|r| !r.is_empty()));
 
-        let db = Db(Arc::new(Mutex::new(conn)));
+        let db = Db::from_writer(conn, Queue::default());
         db.migrate().unwrap();
-        let conn = db.lock();
+        let conn = db.0.writer.free().pop().unwrap();
         assert_eq!(rows(&conn, motions), before);
         assert_eq!(others.map(|q| rows(&conn, q)), before_others);
         let newest = MIGRATIONS.last().unwrap().0;
@@ -220,9 +511,9 @@ mod tests {
              INSERT INTO votes (motion_id, user_id, choice, at) VALUES (999, 1, 'yes', 'x');",
         )
         .unwrap();
-        let db = Db(Arc::new(Mutex::new(conn)));
+        let db = Db::from_writer(conn, Queue::default());
         assert!(db.migrate().is_err());
-        let conn = db.lock();
+        let conn = db.0.writer.free().pop().unwrap();
         assert_eq!(rows(&conn, "PRAGMA user_version"), ["Integer(9)"]);
         assert_eq!(
             rows(
