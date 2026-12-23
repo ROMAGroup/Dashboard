@@ -50,7 +50,7 @@ pub async fn list(
 ) -> AppResult<Json<Vec<TeamOut>>> {
     state
         .db
-        .call(|conn| {
+        .read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, name, kind, description, color, followed_tags FROM teams ORDER BY name COLLATE NOCASE",
             )?;

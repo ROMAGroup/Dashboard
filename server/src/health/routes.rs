@@ -106,31 +106,43 @@ impl FromRequestParts<AppState> for Viewer {
             let hash = crypto::hash_token(&token);
             let found = state
                 .db
-                .call(move |c| {
-                    let id: Option<(i64, i64)> = c
-                        .query_row(
-                            "SELECT id, project_id FROM project_tokens
-                             WHERE token_hash = ?1 AND scope = 'read' AND revoked_at IS NULL",
-                            [&hash],
-                            |r| Ok((r.get(0)?, r.get(1)?)),
-                        )
-                        .optional()?;
-                    if let Some((id, _)) = id {
+                .read(move |c| {
+                    Ok(c.query_row(
+                        "SELECT id, project_id, last_used_at FROM project_tokens
+                         WHERE token_hash = ?1 AND scope = 'read' AND revoked_at IS NULL",
+                        [&hash],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?)
+                })
+                .await?;
+            let Some((id, project, used)): Option<(i64, i64, Option<String>)> = found else {
+                return Err(AppError::Auth(
+                    "That read token isn't valid or was revoked.".into(),
+                ));
+            };
+            // To the minute, so that reading doesn't write every time.
+            if used.is_none_or(|u| u < crate::db::ts(Utc::now() - Duration::minutes(1))) {
+                let noted = state
+                    .db
+                    .call(move |c| {
                         c.execute(
                             "UPDATE project_tokens SET last_used_at = ?1 WHERE id = ?2",
                             params![now(), id],
                         )?;
-                    }
-                    Ok(id.map(|(_, p)| p))
-                })
-                .await?;
-            return found.map(Viewer::Token).ok_or_else(|| {
-                AppError::Auth("That read token isn't valid or was revoked.".into())
-            });
+                        Ok(())
+                    })
+                    .await;
+                if let Err(e) = noted {
+                    tracing::warn!(?e, "a token's last use was not noted");
+                }
+            }
+            return Ok(Viewer::Token(project));
         }
         Ok(match CurrentUser::from_request_parts(parts, state).await {
             Ok(u) => Viewer::User(Box::new(u)),
-            Err(_) => Viewer::Anonymous,
+            Err(AppError::Unauthorized) => Viewer::Anonymous,
+            Err(e) => return Err(e),
         })
     }
 }
@@ -243,7 +255,7 @@ pub async fn list(
     let st = state.clone();
     let out = state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let t = Utc::now();
             let mut out = vec![];
             for p in store::all_projects(conn)? {
@@ -282,7 +294,7 @@ pub async fn status(
     let st = state.clone();
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let p = visible(conn, &viewer, &slug)?;
             let e = store::evaluate(conn, &p, Utc::now())?;
             let mut v = status_json(&e);
@@ -399,7 +411,7 @@ pub async fn commit(
     let st = state.clone();
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let p = visible(conn, &viewer, &slug)?;
             let (id, full, _) = find_commit(conn, &p, &sha)?;
             let branches: Vec<String> = {
@@ -446,7 +458,7 @@ pub async fn run(
     let st = state.clone();
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let p = visible(conn, &viewer, &slug)?;
             let mut rows = run_summary(conn, "r.id = ?1", run_id)?;
             let mut v = rows.pop().ok_or(AppError::NotFound)?;
@@ -511,7 +523,7 @@ pub async fn history(
     let st = state.clone();
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let p = visible(conn, &viewer, &slug)?;
             let t = Utc::now();
             let since = t - Duration::days(days);
@@ -658,7 +670,7 @@ pub async fn checks(
     let st = state.clone();
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let p = visible(conn, &viewer, &slug)?;
             let e = store::evaluate(conn, &p, Utc::now())?;
             let mut stmt = conn.prepare(
@@ -739,7 +751,7 @@ pub async fn ingest(
         let slug = report.project.clone();
         let found = state
             .db
-            .call(move |c| {
+            .read(move |c| {
                 let row: Option<(i64, i64)> = c
                     .query_row(
                         "SELECT t.id, t.project_id FROM project_tokens t
@@ -778,7 +790,7 @@ pub async fn ingest(
         let slug = report.project.clone();
         let p = state
             .db
-            .call(move |c| store::project_by_slug(c, &slug))
+            .read(move |c| store::project_by_slug(c, &slug))
             .await?;
         let cant = || {
             AppError::Denied(format!(
@@ -1125,7 +1137,7 @@ async fn badge(
     let key = q.key.clone();
     let found = state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let Some(p) = store::project_by_slug(conn, &slug)? else {
                 return Ok(None);
             };
@@ -1140,8 +1152,10 @@ async fn badge(
             Ok(Some((p, e)))
         })
         .await;
-    let Ok(Some((p, e))) = found else {
-        return not_found();
+    let (p, e) = match found {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(e) => return e.into_response(),
     };
     let mut spec = badge_spec(kind, &p.name, &e);
     if let Some(l) = q.label.as_deref() {
@@ -1394,7 +1408,7 @@ pub async fn settings(
     let st = state.clone();
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let p = store::project_by_slug(conn, &slug)?.ok_or(AppError::NotFound)?;
             let raw: String =
                 conn.query_row("SELECT policy FROM projects WHERE id = ?1", [p.id], |r| {

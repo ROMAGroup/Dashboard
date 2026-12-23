@@ -55,7 +55,7 @@ fn load_roles(conn: &Connection) -> AppResult<Vec<RoleOut>> {
 pub async fn list(State(state): State<AppState>, _user: CurrentUser) -> AppResult<Json<Value>> {
     state
         .db
-        .call(|conn| {
+        .read(|conn| {
             let perms: Vec<Value> = PERMISSIONS
                 .iter()
                 .map(|(k, l, d)| json!({ "key": k, "label": l, "description": d }))

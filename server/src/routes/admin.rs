@@ -47,7 +47,7 @@ pub async fn export(State(state): State<AppState>, user: CurrentUser) -> AppResu
     user.require("data.export")?;
     let body = state
         .db
-        .call(|conn| {
+        .read(|conn| {
             Ok(json!({
                 "exported_at": now(),
                 "format": "roma-dashboard-export",

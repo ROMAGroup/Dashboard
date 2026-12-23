@@ -89,7 +89,7 @@ pub async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResu
     let configured = state.config.google.is_some();
     let row = state
         .db
-        .call(|conn| {
+        .read(|conn| {
             Ok(conn
                 .query_row(
                     "SELECT account_email, calendar_id, last_sync_at, last_error, connected_at FROM google_sync WHERE id = 1",
@@ -561,7 +561,7 @@ async fn sync(state: &AppState) -> AppResult<Value> {
     let _turn = state.google.lock.lock().await;
     let conn_row = state
         .db
-        .call(|conn| {
+        .read(|conn| {
             Ok(conn
                 .query_row(
                     "SELECT refresh_token, calendar_id, sync_token FROM google_sync WHERE id = 1",
@@ -671,7 +671,7 @@ async fn sync_inner(
     // Events of entries that were deleted permanently.
     let gone: Vec<String> = state
         .db
-        .call(|conn| {
+        .read(|conn| {
             let mut stmt = conn.prepare("SELECT event_id FROM google_removals LIMIT 500")?;
             Ok(stmt
                 .query_map([], |r| r.get(0))?
@@ -694,7 +694,7 @@ async fn sync_inner(
     }
 
     // Push.
-    let rows = state.db.call(|conn| load_push_rows(conn)).await?;
+    let rows = state.db.read(load_push_rows).await?;
     for row in rows {
         if state.google.wanted() {
             return Ok(summary); // the rest goes out next time
@@ -966,7 +966,7 @@ pub async fn background(state: AppState) {
         }
         let connected = state
             .db
-            .call(|c| {
+            .read(|c| {
                 Ok(
                     c.query_row("SELECT EXISTS(SELECT 1 FROM google_sync)", [], |r| {
                         r.get::<_, bool>(0)

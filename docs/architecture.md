@@ -194,6 +194,18 @@ new connections, give running requests 20 seconds, tell the background work to
 stop, and move the write-ahead log into the database file. A second signal
 ends the program at once.
 
+## Reaching the database
+`db.read` runs on a connection that can't write (`query_only`), inside one
+transaction, so everything it reads is from one moment. `db.call` runs on the
+one connection that writes; its transactions take the write lock when they
+start. Each has a queue: past 256 waiting, or five seconds in it, the answer
+is 503 with `Retry-After`. When a client hangs up, what it had queued never
+runs and a read that is running stops. Past 16 MB the write-ahead log is
+emptied after a write, which waits up to a second for a moment when nobody reads;
+one long read, such as an export, puts that off, and the log says so. A new
+handler that only reads uses
+`read`; the tests' in-memory database refuses writes there too.
+
 ## Writes and history
 Each write runs in one SQLite transaction with its `activity` row. Edits send
 `expected_updated_at`; a stale edit gets 409 so two people can't silently
@@ -218,10 +230,9 @@ history rows), release build, Linux cloud container:
   window over all readings: 107 ms per request, growing with age. Each
   monitor's newest readings are now one indexed lookup: under 1 ms for 20
   monitors. The overview went from about 130 ms per API call to about 13 ms.
-- One database connection serves all requests in turn (`db.rs`), so one
-  slow query delays every request queued behind it; that is what made the
-  overview's other calls slow too. Keep queries indexed. A pool of read
-  connections (WAL allows it) is the next step if that stops being enough.
+- One connection writes and two to four only read (see below), so a slow
+  read no longer delays a write or the reads beside it. Keep queries indexed
+  all the same: past four slow ones, everybody waits.
 - A team's history used one `team_id = ? OR entry_id IN (followed tags)`
   query. SQLite answered it by walking the whole table newest first, so a
   team with little history read every row: 10-12 ms at 150,000 rows. The

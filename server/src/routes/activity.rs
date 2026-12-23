@@ -142,6 +142,6 @@ pub async fn list(
 ) -> AppResult<Json<Vec<ActivityRow>>> {
     state
         .db
-        .call(move |conn| Ok(Json(query(conn, &user, &q)?)))
+        .read(move |conn| Ok(Json(query(conn, &user, &q)?)))
         .await
 }

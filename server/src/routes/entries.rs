@@ -404,7 +404,7 @@ pub async fn list(
 ) -> AppResult<Json<Vec<Entry>>> {
     state
         .db
-        .call(move |conn| Ok(Json(query_entries(conn, &user, &q)?)))
+        .read(move |conn| Ok(Json(query_entries(conn, &user, &q)?)))
         .await
 }
 
@@ -415,7 +415,7 @@ pub async fn detail(
 ) -> AppResult<Json<Value>> {
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let entry = load_entry(conn, &user, id)?;
             let mut stmt = conn.prepare(
                 "SELECT c.id, c.body, c.created_at, c.user_id, u.name FROM comments c
@@ -448,7 +448,7 @@ pub async fn detail(
 pub async fn tags(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let sql = format!(
                 "SELECT t.tag, COUNT(*) FROM entry_tags t JOIN entries e ON e.id = t.entry_id
                  WHERE e.archived_at IS NULL AND {} GROUP BY t.tag ORDER BY COUNT(*) DESC, t.tag LIMIT 500",

@@ -118,7 +118,7 @@ pub async fn login(
     let (typed, visitor) = (email.clone(), from.clone());
     let (account, place) = state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let account: Option<(i64, String)> = conn
                 .query_row(
                     "SELECT id, password_hash FROM users WHERE email = ?1 AND disabled = 0",
@@ -242,7 +242,7 @@ pub async fn change_password(
     let wrong = || AppError::bad("Your current password is not right.");
     let old_hash: String = state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             Ok(conn.query_row(
                 "SELECT password_hash FROM users WHERE id = ?1",
                 [user.id],
@@ -380,7 +380,7 @@ pub async fn lookup_invite(
 ) -> AppResult<Json<serde_json::Value>> {
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let inv = match usable_invite(conn, &input.token) {
                 Ok(inv) => inv,
                 Err(AppError::BadRequest(_)) => return Ok(Json(json!({ "valid": false }))),
@@ -423,7 +423,7 @@ pub async fn accept_invite(
     let token = input.token.clone();
     state
         .db
-        .call(move |conn| usable_invite(conn, &token).map(|_| ()))
+        .read(move |conn| usable_invite(conn, &token).map(|_| ()))
         .await?;
     crypto::validate_password(&input.password)?;
     let hash = state.passwords.hash(input.password).await?;

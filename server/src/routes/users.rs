@@ -39,7 +39,7 @@ pub async fn list(
     let admin = user.can("people.manage");
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, name, email, title, role, disabled, last_login_at, created_at FROM users ORDER BY name COLLATE NOCASE",
             )?;
@@ -244,7 +244,7 @@ pub async fn list_invites(
     user.require("people.manage")?;
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT i.id, i.email, i.role, i.created_at, i.expires_at, u.name, r.name
                  FROM invites i JOIN users u ON u.id = i.created_by LEFT JOIN users r ON r.id = i.reset_user_id

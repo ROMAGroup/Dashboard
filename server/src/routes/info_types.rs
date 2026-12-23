@@ -134,7 +134,7 @@ pub async fn list(
 ) -> AppResult<Json<Vec<InfoType>>> {
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let sql = format!(
                 "SELECT t.id, t.name, t.description, t.fields,
                     (SELECT COUNT(*) FROM entries e WHERE e.info_type_id = t.id AND e.archived_at IS NULL AND {})

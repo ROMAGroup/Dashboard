@@ -361,34 +361,44 @@ impl FromRequestParts<AppState> for CurrentUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let hash = session_hash(state, &parts.headers)?;
-        state
+        let session = hash.clone();
+        let (user, expires_at) = state
             .db
-            .call(move |conn| {
+            .read(move |conn| {
                 let found = conn
                     .query_row(
-                        "SELECT user_id, expires_at FROM sessions WHERE token_hash = ?1",
-                        [&hash],
+                        "SELECT user_id, expires_at FROM sessions WHERE token_hash = ?1 AND expires_at > ?2",
+                        [&session, &now()],
                         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
                     )
                     .optional()?;
-                let Some((user_id, expires_at)) = found else { return Err(AppError::Unauthorized) };
-                let now_s = now();
-                if expires_at <= now_s {
-                    conn.execute("DELETE FROM sessions WHERE token_hash = ?1", [&hash])?;
+                let Some((user_id, expires_at)) = found else {
                     return Err(AppError::Unauthorized);
-                }
-                // Slide the expiry when less than half the lifetime remains.
-                let half = ts(chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS / 2));
-                if expires_at < half {
-                    let new_exp = ts(chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS));
+                };
+                let user = load_user(conn, user_id)?.ok_or(AppError::Unauthorized)?;
+                Ok((user, expires_at))
+            })
+            .await?;
+        // Slide the expiry when less than half the lifetime remains.
+        let half = ts(chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS / 2));
+        if expires_at < half {
+            let longer = state
+                .db
+                .call(move |conn| {
+                    let until = ts(chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS));
                     conn.execute(
                         "UPDATE sessions SET expires_at = ?1, last_seen_at = ?2 WHERE token_hash = ?3",
-                        params![new_exp, now_s, hash],
+                        params![until, now(), hash],
                     )?;
-                }
-                load_user(conn, user_id)?.ok_or(AppError::Unauthorized)
-            })
-            .await
+                    Ok(())
+                })
+                .await;
+            // The session is good for days: the next request tries again.
+            if let Err(e) = longer {
+                tracing::warn!(?e, "a session was not extended");
+            }
+        }
+        Ok(user)
     }
 }
 

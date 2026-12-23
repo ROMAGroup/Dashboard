@@ -26,7 +26,7 @@ pub async fn feed_status(
 ) -> AppResult<Json<Value>> {
     state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let has: bool = conn.query_row(
                 "SELECT calendar_token_hash IS NOT NULL FROM users WHERE id = ?1",
                 [user.id],
@@ -94,7 +94,7 @@ pub async fn entry_ics(
     let host = host(&state);
     let body = state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let e = load_entry(conn, &user, id)?;
             if e.date_start.is_none() && e.date_end.is_none() {
                 return Ok(None);
@@ -132,7 +132,7 @@ pub async fn feed(State(state): State<AppState>, Path(file): Path<String>) -> Ap
     let host = host(&state);
     let body = state
         .db
-        .call(move |conn| {
+        .read(move |conn| {
             let uid: Option<i64> = conn
                 .query_row(
                     "SELECT id FROM users WHERE calendar_token_hash = ?1 AND disabled = 0",

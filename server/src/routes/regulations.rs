@@ -42,10 +42,10 @@ pub struct RegulationOut {
 
 /// Every regulation with every version, lowest number first.
 pub async fn list(State(state): State<AppState>, _user: CurrentUser) -> AppResult<Json<Value>> {
+    crate::routes::motions::settle_first(&state.db).await?;
     state
         .db
-        .call(|conn| {
-            crate::routes::motions::settle(conn)?;
+        .read(|conn| {
             let mut regs: Vec<RegulationOut> = {
                 let mut stmt = conn.prepare(
                     "SELECT id, number, title, status, adopted_at, repealed_at, repealed_by, body_id
