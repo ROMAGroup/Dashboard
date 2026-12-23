@@ -71,8 +71,9 @@ describe("diffMarkdown", () => {
       return Math.min(...calls);
     };
     time(4_000);
-    // Eight times the text: about 8 times the work, not 64.
-    expect(time(32_000)).toBeLessThan(25 * Math.max(time(4_000), 0.2));
+    // Eight times the text: about 8 times the work, not 64. The short text
+    // counts as at least 1 ms, as less than that is mostly the clock's noise.
+    expect(time(32_000)).toBeLessThan(25 * Math.max(time(4_000), 1));
   });
   it("loses no text on either side", () => {
     const before = "**One** two\n\n- three **four five** six `**x**`\n- **seven**";
