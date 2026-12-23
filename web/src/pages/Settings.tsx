@@ -7,17 +7,18 @@ import { timeAgo } from "../lib/dates";
 import { canPassOn, membershipsPassable, seatsPassable } from "../lib/grants";
 import { readTheme, saveTheme, type ThemePref } from "../lib/theme";
 import { isStandalone, platform, useInstallPrompt } from "../lib/pwa";
-import type { FieldDef, FieldType, GoogleStatus, InfoType, Permission, PermissionDef, PositionDef, RoleDef, User } from "../types";
+import type { DbLane, FieldDef, FieldType, GoogleStatus, InfoType, Me, Permission, PermissionDef, PositionDef, RoleDef, ServerCounts, User } from "../types";
 import { Segmented } from "../components/inputs";
 import { PageHeader, Section } from "../components/Page";
 import { PermissionPicker } from "../components/PermissionPicker";
-import { Avatar, Badge, Button, ConfirmButton, ErrorNote, Field, IconButton, toast } from "../components/ui";
+import { Avatar, Badge, Button, ConfirmButton, ErrorNote, Field, IconButton, Skeleton, toast } from "../components/ui";
 
 export function Settings() {
   const { can } = useApp();
   const people = can("people.manage");
   const infoTypes = can("info_types.manage");
   const data = can("data.export");
+  const server = can("server.status");
   return (
     <div className="page settings">
       <PageHeader title="Settings" />
@@ -29,6 +30,7 @@ export function Settings() {
           {people && <NavLink to="/settings/roles">Roles</NavLink>}
           {infoTypes && <NavLink to="/settings/info-types">Info types</NavLink>}
           {data && <NavLink to="/settings/data">Data</NavLink>}
+          {server && <NavLink to="/settings/server">Server</NavLink>}
         </nav>
         <div className="settings-body">
           <Routes>
@@ -38,6 +40,7 @@ export function Settings() {
             {people && <Route path="roles" element={<Roles />} />}
             {infoTypes && <Route path="info-types" element={<InfoTypes />} />}
             {data && <Route path="data" element={<DataSettings />} />}
+            {server && <Route path="server" element={<ServerStatus />} />}
             <Route path="*" element={<Navigate to="/settings" replace />} />
           </Routes>
         </div>
@@ -109,8 +112,18 @@ async function copy(text: string) {
   }
 }
 
+/** The version the profile form may save over: a new role is no clash with it. */
+export function profileVersion(opened: Me, now: Me): number {
+  return opened.name === now.name && opened.title === now.title ? now.version : opened.version;
+}
+
 function Account() {
   const { me } = useApp();
+  const [opened, setOpened] = useState(me);
+  // After a save, compare with what the server made of it.
+  useEffect(() => {
+    if (me.version === opened.version) setOpened(me);
+  }, [me, opened.version]);
   const [name, setName] = useState(me.name);
   const [title, setTitle] = useState(me.title);
   const [theme, setTheme] = useState<ThemePref>(readTheme);
@@ -127,7 +140,12 @@ function Account() {
           className="stack"
           onSubmit={(e) => {
             e.preventDefault();
-            profile.run(() => api.put("/me", { name, title })).then((r) => r && toast("Profile saved"));
+            const mine = { name: name.trim(), title: title.trim() };
+            profile.run(() => api.put<{ version: number }>("/me", { ...mine, expected_version: profileVersion(opened, me) })).then((r) => {
+              if (!r) return;
+              toast("Profile saved");
+              setOpened({ ...me, ...mine, version: r.version });
+            });
           }}
         >
           <div className="row-2">
@@ -376,7 +394,8 @@ function People() {
     }
   };
 
-  const update = (u: User, patch: Partial<User>) => m.run(() => api.put(`/users/${u.id}`, { name: u.name, title: u.title, role: u.role, disabled: u.disabled, ...patch }));
+  const update = (u: User, patch: Partial<User>) =>
+    m.run(() => api.put(`/users/${u.id}`, { name: u.name, title: u.title, role: u.role, disabled: u.disabled, expected_version: u.version, ...patch }), true);
 
   return (
     <>
@@ -565,10 +584,11 @@ function InfoTypeForm({ type, onDone }: { type?: InfoType; onDone: () => void })
   const [description, setDescription] = useState(type?.description ?? "");
   const [fields, setFields] = useState<FieldDef[]>(type?.fields ?? [{ key: "", label: "", type: "text", options: [], required: false }]);
   const m = useMutation();
+  const [version] = useState(type?.version);
   const setField = (i: number, patch: Partial<FieldDef>) => setFields((fs) => fs.map((f, j) => (j === i ? { ...f, ...patch } : f)));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const body = { name, description, fields: fields.filter((f) => f.label.trim()) };
+    const body = { name, description, fields: fields.filter((f) => f.label.trim()), expected_version: version };
     const r = await m.run(() => (type ? api.put(`/info-types/${type.id}`, body) : api.post("/info-types", body)));
     if (r) {
       toast("Info type saved");
@@ -703,10 +723,11 @@ function RoleForm({ role, perms, onDone }: { role?: RoleDef; perms: PermissionDe
   const [name, setName] = useState(role?.name ?? "");
   const [description, setDescription] = useState(role?.description ?? "");
   const [chosen, setChosen] = useState<Permission[]>(role?.permissions ?? (["entries.create", "comments.add"] as const).filter((p) => canPassOn(me, p)));
+  const [version] = useState(role?.version);
   const m = useMutation();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const body = { name, description, permissions: chosen };
+    const body = { name, description, permissions: chosen, expected_version: version };
     const r = await m.run(() => (role ? api.put(`/roles/${role.key}`, body) : api.post("/roles", body)));
     if (r) {
       toast(role ? "Role saved" : "Role created");
@@ -734,6 +755,37 @@ function RoleForm({ role, perms, onDone }: { role?: RoleDef; perms: PermissionDe
         </Button>
       </div>
     </form>
+  );
+}
+
+/** How the server is doing, counted since it started. */
+function ServerStatus() {
+  const { data: s, error } = useQuery<ServerCounts>("/admin/server");
+  if (error) return <ErrorNote>{error.message}</ErrorNote>;
+  if (!s) return <Skeleton rows={6} />;
+  const lane = (l: DbLane) => `${l.done.toLocaleString()} done, ${l.waiting} waiting now, ${l.average_wait_ms} ms average wait, ${l.longest_wait_ms} ms longest, ${l.refused} turned away`;
+  const rows: [string, string][] = [
+    ["Running since", `${new Date(s.started_at).toLocaleString()} (version ${s.version})`],
+    ["Requests answered", s.requests.toLocaleString()],
+    ["Refused, over a limit", s.refused_over_limit.toLocaleString()],
+    ["Refused, too busy", s.refused_busy.toLocaleString()],
+    ["Went wrong", s.errors.toLocaleString()],
+    ["Background work that failed", s.worker_errors.toLocaleString()],
+    ["Saving", lane(s.database.write)],
+    ...(s.database.read ? [["Reading", lane(s.database.read)] as [string, string]] : []),
+  ];
+  return (
+    <Section title="Server">
+      <p className="muted">Counted since the server started. If something went wrong, the reason is in the server's log.</p>
+      <dl className="info-dl">
+        {rows.map(([name, value]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </Section>
   );
 }
 

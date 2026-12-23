@@ -146,11 +146,16 @@ export function useQuery<T>(path: string | null): {
   };
 }
 
-/** Wraps a write: tracks busy state and error, refreshes everything after. */
+/**
+ * Wraps a write: tracks busy state and error, refreshes everything after.
+ * `run(fn, true)` is for one-press changes: when someone else got there first
+ * it also loads their version, so that the next press works. A form leaves it
+ * out, and keeps what was typed.
+ */
 export function useMutation() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const run = useCallback(async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
+  const run = useCallback(async <T,>(fn: () => Promise<T>, reloadOnClash = false): Promise<T | undefined> => {
     setBusy(true);
     setError(null);
     try {
@@ -159,6 +164,7 @@ export function useMutation() {
       return r;
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Something went wrong.");
+      if (reloadOnClash && e instanceof ApiError && e.status === 409) invalidate();
       return undefined;
     } finally {
       setBusy(false);

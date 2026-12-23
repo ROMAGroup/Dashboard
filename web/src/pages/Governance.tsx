@@ -277,6 +277,7 @@ function PositionForm({ position, positions, perms, bodies, onDone }: { position
   const [seats, setSeats] = useState(String(position?.seats ?? 1));
   const [term, setTerm] = useState(position?.term_days ? String(position.term_days) : "");
   const [chosen, setChosen] = useState<Permission[]>(position?.permissions ?? []);
+  const [version] = useState(position?.version);
   // Moving a held seat puts its holders on a body or takes them off one.
   const held = !!position?.holders.length;
   const stuck = held && !bodyPassable(me, position.body_id, positions);
@@ -290,6 +291,7 @@ function PositionForm({ position, positions, perms, bodies, onDone }: { position
       term_days: term.trim() ? Number(term) : null,
       permissions: chosen,
       body_id: bodyId ? Number(bodyId) : null,
+      expected_version: version,
     };
     const r = await m.run(() => (position ? api.put(`/positions/${position.key}`, body) : api.post("/positions", body)));
     if (r) {

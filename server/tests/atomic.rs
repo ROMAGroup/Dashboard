@@ -72,13 +72,14 @@ async fn try_all(state: &AppState, app: &Router, cookie: &mut String, changes: &
         sql("DROP TRIGGER no_log");
         let (status, answer) = send(app, cookie, change).await;
         assert_eq!(status, 200, "{name}: {answer}");
-        let but_history = |mut rows: Vec<(String, Vec<Vec<Sql>>)>| {
-            rows.retain(|(table, _)| table != "activity");
+        // An export changes only the history, which is all it has to keep.
+        let looked_at = |mut rows: Vec<(String, Vec<Vec<Sql>>)>| {
+            rows.retain(|(table, _)| change.0 == "GET" || table != "activity");
             rows
         };
         assert_ne!(
-            but_history(all(state)),
-            but_history(before),
+            looked_at(all(state)),
+            looked_at(before),
             "{name} changes nothing"
         );
     }
@@ -186,6 +187,7 @@ async fn a_change_whose_history_row_fails_is_not_kept() {
         ("POST", "/api/entries", note),
         ("PUT", "/api/entries/1", json!({ "title": "Plan B" })),
         ("POST", "/api/entries/1/comments", json!({ "body": "Yes" })),
+        ("DELETE", "/api/comments/1", none()),
         ("DELETE", "/api/entries/1", none()),
         ("POST", "/api/entries/1/restore", none()),
         (
@@ -194,6 +196,7 @@ async fn a_change_whose_history_row_fails_is_not_kept() {
             json!({ "kind": "monitor", "title": "Players" }),
         ),
         ("POST", "/api/entries/2/readings", json!({ "value": 5 })),
+        ("DELETE", "/api/readings/1", none()),
         ("DELETE", "/api/entries/2", none()),
         ("POST", "/api/entries/2/purge", none()),
         (
@@ -201,6 +204,15 @@ async fn a_change_whose_history_row_fails_is_not_kept() {
             "/api/me/password",
             json!({ "current": pw, "new": "another long password" }),
         ),
+        ("POST", "/api/me/calendar-feed", none()),
+        ("DELETE", "/api/me/calendar-feed", none()),
+        ("GET", "/api/admin/export", none()),
+        (
+            "POST",
+            "/api/auth/login",
+            json!({ "email": "avery@studio.example", "password": "another long password" }),
+        ),
+        ("POST", "/api/me/sign-out-everywhere", none()),
     ];
     try_all(&state, &app, &mut cookie, &changes).await;
 }

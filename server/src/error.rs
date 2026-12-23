@@ -16,6 +16,8 @@ pub enum AppError {
     NotFound,
     Conflict(String),
     TooManyRequests,
+    /// A limit that waiting a moment doesn't lift, with what to do about it.
+    OverLimit(String),
     /// Too much is waiting already. Trying again soon will work.
     Busy,
     Unavailable(String),
@@ -58,6 +60,8 @@ impl IntoResponse for AppError {
         let retry_after = match self {
             AppError::TooManyRequests => Some("60"),
             AppError::Busy => Some("2"),
+            AppError::OverLimit(_) => Some("3600"),
+            AppError::Unavailable(_) => Some("60"),
             _ => None,
         };
         let (status, message) = match self {
@@ -75,6 +79,7 @@ impl IntoResponse for AppError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many attempts. Wait a few minutes and try again.".into(),
             ),
+            AppError::OverLimit(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             AppError::Busy => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The server is busy. Try again in a moment.".into(),

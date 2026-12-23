@@ -300,8 +300,8 @@ async fn the_write_ahead_log_has_an_end_while_people_read() {
     assert!(size() < 40, "{} MB", size());
 }
 
-/// The planner uses each index of migration 13 for the query it was made
-/// for, without `ANALYZE`. (Shortened copies of the real queries.)
+/// The planner uses each index of migrations 13 and 17 for the query it was
+/// made for, without `ANALYZE`. (Shortened copies of the real queries.)
 #[test]
 fn pages_are_read_from_an_index() {
     let db = Db::open(":memory:".as_ref()).unwrap();
@@ -324,6 +324,11 @@ fn pages_are_read_from_an_index() {
             "activity_actor",
             "SELECT a.id FROM activity a WHERE a.visibility = 'studio' AND a.actor_id = ?1
             ORDER BY a.id DESC LIMIT 50",
+        ),
+        (
+            "activity_access",
+            "SELECT a.id FROM activity a WHERE a.visibility = 'admin' AND a.action LIKE 'access.%'
+            AND (a.actor_id = ?1 OR a.about_id = ?1) ORDER BY a.id DESC LIMIT 100",
         ),
         (
             "commits_order",
