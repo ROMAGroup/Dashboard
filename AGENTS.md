@@ -16,7 +16,7 @@ import it.
 ## Build and test
 ```sh
 # Each block runs from the repo root.
-# server (Rust, stable)
+# server (Rust: the version in rust-toolchain.toml)
 cd server
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
@@ -42,7 +42,8 @@ cargo run -- seed-demo   # prints fake logins, once
 cargo run                # http://localhost:8080
 ```
 CI runs the same commands. On a PR it skips the server job when nothing under
-`server/`, `crates/health-report/` or `.github/` changed, and the web job when
+`server/`, `crates/health-report/` or `.github/` changed, nor
+`rust-toolchain.toml`, and the web job when
 nothing under `web/`, `scripts/` or `.github/`, nor the demo data in
 `server/src/sourcecontrol/seed.rs`, changed; `main` always runs everything.
 Slow jobs fail the run: handbook

@@ -37,7 +37,7 @@ Runs on one ordinary computer that stays online; everyone else uses a browser.
 See [docs/install.md](docs/install.md).
 
 ## Run it locally (fake data)
-Needs Rust (stable) and Node 20+.
+Needs Node 20+ and Rust through rustup, which fetches the version in `rust-toolchain.toml`.
 ```sh
 cd web && npm ci && npm run build && cd ..
 cd server
