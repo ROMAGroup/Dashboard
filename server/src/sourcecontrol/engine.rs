@@ -329,7 +329,7 @@ pub fn summarize(nodes: &[NodeLevel], now: DateTime<Utc>) -> Product {
     issues.sort_by(|a, b| b.nodes.cmp(&a.nodes).then(a.code.cmp(b.code)));
     Product {
         on_latest_pct: (live > 0 && latest.is_some())
-            .then(|| on_latest as f64 * 100.0 / live as f64),
+            .then_some(on_latest as f64 * 100.0 / live as f64),
         latest_version: latest,
         instances,
         servers,
