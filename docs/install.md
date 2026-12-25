@@ -141,9 +141,9 @@ first start after the update. The number is the database's, not the app's.
     starts.
   - Go on with step 4.
 
-To go back more than one update, take the copy from the first of them that made
-one, and put back the program from before all of them. Didn't keep it? Get that
-version where you got the others.
+To go back more than one update, take the copy from the oldest of them that made
+one, and put back the program from before all of them. Didn't keep that program?
+Get it where you got the others.
 
 ## Google Calendar
 Optional. See [google-calendar.md](google-calendar.md).

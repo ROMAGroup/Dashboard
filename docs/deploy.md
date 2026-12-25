@@ -103,7 +103,10 @@ Then invite everyone from Settings > People.
 ## Backups
 `dashboard-server backup <folder>` as the service user, on a schedule, and
 keep copies off the machine. It is safe while the service runs; copying the
-files is not. For example, daily with systemd:
+files is not. For example, daily with systemd, after making the folder:
+```sh
+sudo install -d -o roma-dashboard -m 700 /var/backups/roma-dashboard
+```
 
 ```ini
 # /etc/systemd/system/roma-dashboard-backup.service
@@ -121,6 +124,12 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 ```
+Turn it on, make the first copy now and look at it:
+```sh
+sudo systemctl enable --now roma-dashboard-backup.timer
+sudo systemctl start roma-dashboard-backup.service
+sudo ls -l /var/backups/roma-dashboard
+```
 
 Checking and restoring a copy: [install.md](install.md#backups). Here, stop the
 service and restore with its settings:
@@ -129,7 +138,10 @@ sudo -u roma-dashboard env DASHBOARD_CONFIG=/etc/roma-dashboard.env \
   /opt/roma-dashboard/dashboard-server restore <copy>
 ```
 Its first line must name the database in `DASHBOARD_DATABASE`. Where that guide
-says `dashboard.env` or `data/`, use this file and that database's folder.
+says `dashboard.env` or `data/`, use `/etc/roma-dashboard.env` and the folder of
+`DASHBOARD_DATABASE`. For its step 4, run
+`ssh -L 8080:127.0.0.1:8080 <server>` on your own computer and leave it open:
+`http://localhost:8080` in your browser is then the server's Dashboard.
 
 ## Upgrading
 Replace the binary and `web/`, restart. Migrations run on start, after a copy

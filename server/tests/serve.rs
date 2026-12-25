@@ -392,13 +392,23 @@ const SETUP: &str = r#"{"code":"test-setup-token-123456","name":"Avery","email":
 impl Program {
     /// `files` is how many it may have open.
     async fn start(name: &str, env: &[(&str, &str)], files: usize) -> Self {
+        Self::start_with(name, env, files, |_| ()).await
+    }
+
+    async fn start_with(
+        name: &str,
+        env: &[(&str, &str)],
+        files: usize,
+        change: impl FnOnce(&mut std::process::Command),
+    ) -> Self {
         let dir = std::env::temp_dir().join(format!("dash-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = port.local_addr().unwrap();
         drop(port);
-        let child = std::process::Command::new("sh")
+        let mut command = std::process::Command::new("sh");
+        command
             .args(["-c", &format!("ulimit -n {files}; exec \"$0\"")])
             .arg(env!("CARGO_BIN_EXE_dashboard-server"))
             .env("DASHBOARD_BIND", at.to_string())
@@ -406,9 +416,9 @@ impl Program {
             .env("DASHBOARD_SETUP_TOKEN", "test-setup-token-123456")
             .env("DASHBOARD_COOKIE_SECURE", "false")
             .envs(env.iter().copied())
-            .stdout(std::fs::File::create(dir.join("log")).unwrap())
-            .spawn()
-            .unwrap();
+            .stdout(std::fs::File::create(dir.join("log")).unwrap());
+        change(&mut command);
+        let child = command.spawn().unwrap();
         let program = Program { child, dir, at };
         drop(program.connect().await);
         program
@@ -505,6 +515,21 @@ async fn sigterm_keeps_the_write_that_is_running() {
         .and_then(|c| c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)))
         .unwrap();
     assert_eq!(users, 1);
+}
+
+/// `dashboard-server 2>&1 | tee log` and Ctrl-C: who reads the log is gone
+/// first. The app still stops as always.
+#[cfg(unix)]
+#[tokio::test]
+async fn it_stops_when_nobody_reads_the_log_any_more() {
+    use std::process::Stdio;
+    let mut program = Program::start_with("unread", &[], 500, |c| {
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    })
+    .await;
+    drop((program.child.stdout.take(), program.child.stderr.take()));
+    program.signal("-TERM");
+    assert!(program.exit().await.success());
 }
 
 /// Someone at the keyboard who doesn't want to wait for what still runs.

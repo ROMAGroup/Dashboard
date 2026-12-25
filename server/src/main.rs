@@ -42,6 +42,9 @@ async fn main() {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "dashboard_server=info,tower_http=warn".into()),
         )
+        // Nobody may read the log any more. To complain about that on a stderr
+        // that is gone too is a panic, wherever something is logged.
+        .log_internal_errors(false)
         .init();
 
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
