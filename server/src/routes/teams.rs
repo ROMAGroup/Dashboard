@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::activity::{self, Act};
 use crate::auth::CurrentUser;
-use crate::db::now;
+use crate::db::{NEXT_TEAM, now};
 use crate::error::{AppError, AppResult};
 use crate::model::{TeamKind, TeamRole};
 use crate::routes::entries::clean_tags;
@@ -145,7 +145,7 @@ pub async fn create(
         .db
         .write(move |conn| {
             conn.execute(
-                "INSERT INTO teams (name, kind, description, color, followed_tags, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                &format!("INSERT INTO teams (id, name, kind, description, color, followed_tags, created_at) VALUES ({NEXT_TEAM}, ?1, ?2, ?3, ?4, ?5, ?6)"),
                 params![t.name, t.kind, t.description, t.color, t.tags_json, now()],
             )?;
             let id = conn.last_insert_rowid();
@@ -218,11 +218,15 @@ pub async fn remove(
             activity::log(
                 &tx,
                 Some(user.id),
-                Act::admin(
-                    "team.deleted",
-                    &name,
-                    "Team-only entries are now visible to admins only".into(),
-                ),
+                Act {
+                    // So that no later team gets its number: db::NEXT_TEAM.
+                    team_id: Some(id),
+                    ..Act::admin(
+                        "team.deleted",
+                        &name,
+                        "Team-only entries are now visible to admins only".into(),
+                    )
+                },
             )?;
             tx.commit()?;
             Ok(Json(json!({ "ok": true })))

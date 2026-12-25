@@ -25,7 +25,7 @@ use crate::activity::{self, Act};
 use crate::auth::{CurrentUser, load_user};
 use crate::config::GoogleConfig;
 use crate::crypto;
-use crate::db::{now, ts};
+use crate::db::{NEXT_ENTRY, now, ts};
 use crate::error::{AppError, AppResult};
 use crate::google_queue::{self as queue, Fail};
 use crate::model::Visibility;
@@ -1003,8 +1003,7 @@ async fn sync_inner(
                     params![event, row.version, row.id, row.created_at],
                 )?;
                 if n == 0 {
-                    // Deleted permanently while Google answered. A new entry
-                    // can already have its number.
+                    // Deleted permanently while Google answered.
                     conn.execute(
                         "INSERT OR IGNORE INTO google_removals (event_id) SELECT ?1 WHERE ?1 IS NOT NULL",
                         [event],
@@ -1021,6 +1020,9 @@ async fn sync_inner(
     let mut page_token: Option<String> = None;
     let mut next_sync: Option<String> = None;
     for _ in 0..MAX_PAGES {
+        if state.google.wanted() {
+            return Ok(()); // the next sync starts at the first page again
+        }
         let mut req = state
             .http
             .get(&events_url)
@@ -1161,9 +1163,9 @@ pub fn apply_pulled(conn: &mut Connection, items: &[Value]) -> AppResult<(usize,
             }
             None => {
                 tx.execute(
-                    "INSERT INTO entries (kind, title, body, date_start, date_end, all_day, status, visibility, data,
+                    &format!("INSERT INTO entries (id, kind, title, body, date_start, date_end, all_day, status, visibility, data,
                         source, external_id, created_at, updated_at)
-                     VALUES ('event', ?1, ?2, ?3, ?4, ?5, 'scheduled', 'studio', ?6, 'google', ?7, ?8, ?8)",
+                     VALUES ({NEXT_ENTRY}, 'event', ?1, ?2, ?3, ?4, ?5, 'scheduled', 'studio', ?6, 'google', ?7, ?8, ?8)"),
                     params![title, body, start, end, all_day, data.to_string(), ext, n],
                 )?;
             }

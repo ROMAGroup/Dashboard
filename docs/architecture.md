@@ -31,6 +31,14 @@ per kind on the server. Supporting tables: `readings` (monitor values),
 `roles`, `info_types` (admin-defined fields), `invites` (also used for password reset
 links), `sessions`, `google_sync`.
 
+The number of an entry, a team or an info type is given once: links, open pages,
+calendar apps and history rows outlive what they point at. SQLite alone would
+give the newest one's number again after it is deleted, so inserts take theirs
+from `db::NEXT_ENTRY`, `NEXT_TEAM` or `NEXT_INFO_TYPE`, which also count what the
+history names. Whatever deletes an entry or a team for good has to log its number.
+A restore starts new entries and teams 10,000 further on, because the copy
+doesn't know what was made after it.
+
 ## Software health
 A module inside the same server (`server/src/health/`), not a separate service:
 `policy` (per-project rules), `engine` (pure: commits in, status out; knows

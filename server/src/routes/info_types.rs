@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::AppState;
 use crate::activity::{self, Act};
 use crate::auth::CurrentUser;
-use crate::db::now;
+use crate::db::{NEXT_INFO_TYPE, now};
 use crate::error::{AppError, AppResult};
 use crate::routes::entries::{clean_date, clean_url};
 use crate::routes::{ensure_unchanged, version};
@@ -250,7 +250,7 @@ pub async fn create(
         .db
         .write(move |conn| {
             conn.execute(
-                "INSERT INTO info_types (name, description, fields, created_at) VALUES (?1, ?2, ?3, ?4)",
+                &format!("INSERT INTO info_types (id, name, description, fields, created_at) VALUES ({NEXT_INFO_TYPE}, ?1, ?2, ?3, ?4)"),
                 params![name, description, fields, now()],
             )?;
             let id = conn.last_insert_rowid();

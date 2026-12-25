@@ -366,10 +366,40 @@ async fn an_event_whose_answer_got_lost_is_not_made_twice() {
     s.ok("POST", &format!("{path}/purge"), json!({})).await;
     assert_eq!(s.sync().await["removed"], 1);
     assert_eq!(s.calendar(), ["Once"]);
-    // The next entry has the same number and none of its troubles.
+    // Its troubles went with it, and the next entry has its own number.
+    let left = "SELECT COUNT(*) FROM google_failures";
+    let left = s
+        .state
+        .db
+        .with(|c| Ok(c.query_row(left, [], |r| r.get::<_, i64>(0))?));
+    assert_eq!(left.unwrap(), 0);
     s.google.lock().unwrap().lose_answer = false;
-    assert_eq!(s.event("Next").await["id"], e["id"]);
+    assert_ne!(s.event("Next").await["id"], e["id"]);
     assert_eq!(s.sync().await["pushed"], 1);
+}
+
+/// Google answers 410 for an event that somebody deleted there.
+#[tokio::test]
+async fn an_event_already_deleted_in_google_counts_as_deleted() {
+    let mut s = Studio::new().await;
+    let purged = s.event("Purged").await;
+    let archived = s.event("Archived").await;
+    s.sync().await;
+    {
+        let mut g = s.google.lock().unwrap();
+        let ids: Vec<_> = g.events.drain().map(|(id, _)| id).collect();
+        g.deleted.extend(ids);
+    }
+    for e in [&purged, &archived] {
+        s.ok("DELETE", &format!("/api/entries/{}", e["id"]), json!({}))
+            .await;
+    }
+    let purge = format!("/api/entries/{}/purge", purged["id"]);
+    s.ok("POST", &purge, json!({})).await;
+    let sum = s.sync().await;
+    assert_eq!((&sum["removed"], &sum["failed"]), (&json!(2), &json!(0)));
+    assert!(s.stuck().await.is_empty());
+    assert_eq!(s.sync().await["removed"], 0, "done once");
 }
 
 #[tokio::test]

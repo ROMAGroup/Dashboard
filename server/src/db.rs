@@ -549,6 +549,23 @@ impl Db {
     }
 }
 
+/// The number of a new entry, in SQL: past every one there is, and every one
+/// the history names. SQLite on its own gives the highest number again once
+/// its row is gone, and an old link would then open something else. The
+/// history is never deleted, so whatever deletes a row for good has to name
+/// its number there.
+pub const NEXT_ENTRY: &str = "(SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM entries), 0),
+    COALESCE((SELECT MAX(entry_id) FROM activity), 0)))";
+/// The same for a team. History that only the old team may read would open to
+/// the members of a new one with its number.
+pub const NEXT_TEAM: &str = "(SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM teams), 0),
+    COALESCE((SELECT MAX(team_id) FROM activity), 0)))";
+/// The same for an info type, whose number the history doesn't hold: past as
+/// many as were ever made, those there are and those that were deleted.
+pub const NEXT_INFO_TYPE: &str = "(SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM info_types), 0),
+    (SELECT COUNT(*) FROM info_types)
+    + (SELECT COUNT(*) FROM activity WHERE action = 'info_type.deleted')))";
+
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
