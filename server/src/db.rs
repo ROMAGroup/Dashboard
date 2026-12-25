@@ -566,6 +566,16 @@ pub const NEXT_INFO_TYPE: &str = "(SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM 
     (SELECT COUNT(*) FROM info_types)
     + (SELECT COUNT(*) FROM activity WHERE action = 'info_type.deleted')))";
 
+/// The number of a new comment, reading, invite or project (`table`), in SQL.
+/// Nothing remembers those that were deleted, so a new one goes by the clock,
+/// in milliseconds, and past every one there is.
+pub fn next_by_clock(table: &str) -> String {
+    format!(
+        "(SELECT MAX(COALESCE((SELECT MAX(id) FROM {table}), 0) + 1,
+            CAST(unixepoch('subsec') * 1000 AS INTEGER)))"
+    )
+}
+
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }

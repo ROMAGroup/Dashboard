@@ -650,6 +650,8 @@ async fn snapshot_uploads_are_limited() {
     let set_up = async || {
         let state = AppState::new(Config::for_tests()).unwrap();
         let app = router(state.clone());
+        let small = include_str!("small_numbers.sql");
+        state.db.with(|c| Ok(c.execute_batch(small)?)).unwrap();
         let cookie = admin(&app).await;
         project(&app, &cookie, "sourcecontrol", "studio").await;
         let ingest = token(&app, &cookie, "sourcecontrol", "ingest").await;

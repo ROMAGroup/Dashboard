@@ -98,6 +98,8 @@ fn team_lens_matches_the_original_query() {
     let db = Db::open(std::path::Path::new(":memory:")).unwrap();
     db.with(|c| {
         seed_demo(c)?;
+        // Before all of their history, which is compared here.
+        c.execute("UPDATE teams SET created_at = '2020-01-01T00:00:00Z'", [])?;
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         let teams: Vec<i64> = c
             .prepare("SELECT id FROM teams")?

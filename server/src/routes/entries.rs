@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::AppState;
 use crate::activity::{self, Act};
 use crate::auth::CurrentUser;
-use crate::db::{NEXT_ENTRY, now, ts};
+use crate::db::{NEXT_ENTRY, next_by_clock, now, ts};
 use crate::error::{AppError, AppResult};
 use crate::model::Visibility;
 use crate::routes::info_types::{self, FieldDef};
@@ -1246,7 +1246,7 @@ pub async fn add_reading(
             let note: String = input.note.trim().chars().take(500).collect();
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO readings (entry_id, value, note, at, created_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+                &format!("INSERT INTO readings (id, entry_id, value, note, at, created_by) VALUES ({}, ?1, ?2, ?3, ?4, ?5)", next_by_clock("readings")),
                 params![id, input.value, note, at, user.id],
             )?;
             tx.execute("UPDATE entries SET updated_at = ?1, updated_by = ?2 WHERE id = ?3", params![now(), user.id, id])?;
@@ -1346,7 +1346,7 @@ pub async fn add_comment(
             let e = load_entry(conn, &user, id)?;
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO comments (entry_id, user_id, body, created_at) VALUES (?1, ?2, ?3, ?4)",
+                &format!("INSERT INTO comments (id, entry_id, user_id, body, created_at) VALUES ({}, ?1, ?2, ?3, ?4)", next_by_clock("comments")),
                 params![id, user.id, body, now()],
             )?;
             let cid = tx.last_insert_rowid();

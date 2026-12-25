@@ -38,6 +38,10 @@ from `db::NEXT_ENTRY`, `NEXT_TEAM` or `NEXT_INFO_TYPE`, which also count what th
 history names. Whatever deletes an entry or a team for good has to log its number.
 A restore starts new entries and teams 10,000 further on, because the copy
 doesn't know what was made after it.
+Comments, readings, invites and projects are in no such history and take theirs
+from the clock (`db::next_by_clock`). Teams made before this can have a deleted
+one's number, so members see a team's private history only from after the team
+was made (`routes/activity.rs`); who sees every team's entries sees all of it.
 
 ## Software health
 A module inside the same server (`server/src/health/`), not a separate service:

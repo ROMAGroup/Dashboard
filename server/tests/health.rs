@@ -1069,6 +1069,8 @@ async fn reports_are_limited_by_age_address_and_project() {
     let set_up = async || {
         let state = AppState::new(Config::for_tests()).unwrap();
         let app = router(state.clone());
+        let small = include_str!("small_numbers.sql");
+        state.db.with(|c| Ok(c.execute_batch(small)?)).unwrap();
         let cookie = admin(&app).await;
         let token = setup_project(&app, &cookie, "engine", "public").await;
         (state, app, token)
@@ -1587,6 +1589,8 @@ async fn old_reports_go_only_when_asked_and_never_the_newest() {
     use dashboard_server::health::store::{WINDOW, delete_old};
     let state = AppState::new(Config::for_tests()).unwrap();
     let app = router(state.clone());
+    let small = include_str!("small_numbers.sql");
+    state.db.with(|c| Ok(c.execute_batch(small)?)).unwrap();
     let cookie = admin(&app).await;
     for slug in ["engine", "quiet"] {
         setup_project(&app, &cookie, slug, "public").await;
