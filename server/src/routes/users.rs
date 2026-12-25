@@ -10,7 +10,7 @@ use crate::AppState;
 use crate::activity::{self, Act};
 use crate::auth::{self, CurrentUser};
 use crate::crypto;
-use crate::db::{now, ts};
+use crate::db::{next_by_clock, now, ts};
 use crate::error::{AppError, AppResult};
 use crate::routes::account::{clean_name, normalize_email};
 use crate::routes::positions::ensure_can_seat_all;
@@ -234,7 +234,7 @@ pub async fn create_invite(
             }
             let expires = ts(chrono::Utc::now() + chrono::Duration::days(INVITE_DAYS));
             conn.execute(
-                "INSERT INTO invites (token_hash, email, role, created_by, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                &format!("INSERT INTO invites (id, token_hash, email, role, created_by, created_at, expires_at) VALUES ({}, ?1, ?2, ?3, ?4, ?5, ?6)", next_by_clock("invites")),
                 params![hash, email, role, user.id, now(), expires],
             )?;
             let label = email.clone().unwrap_or_else(|| "open invite".into());
@@ -328,7 +328,7 @@ pub async fn reset_link(
             }
             let expires = ts(chrono::Utc::now() + chrono::Duration::hours(RESET_HOURS));
             conn.execute(
-                "INSERT INTO invites (token_hash, role, created_by, created_at, expires_at, reset_user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                &format!("INSERT INTO invites (id, token_hash, role, created_by, created_at, expires_at, reset_user_id) VALUES ({}, ?1, ?2, ?3, ?4, ?5, ?6)", next_by_clock("invites")),
                 params![hash, role, user.id, now(), expires, id],
             )?;
             activity::log(conn, Some(user.id), Act::admin("account.reset_link", &name, "Created a password reset link".into()))?;

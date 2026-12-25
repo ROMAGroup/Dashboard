@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::AppState;
 use crate::activity::{self, Act};
 use crate::auth::CurrentUser;
-use crate::db::{now, ts};
+use crate::db::{NEXT_ENTRY, next_by_clock, now, ts};
 use crate::error::{AppError, AppResult};
 use crate::model::Visibility;
 use crate::routes::info_types::{self, FieldDef};
@@ -1003,9 +1003,9 @@ pub async fn create(
             let n = now();
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO entries (kind, title, body, date_start, date_end, all_day, status, progress, pinned,
+                &format!("INSERT INTO entries (id, kind, title, body, date_start, date_end, all_day, status, progress, pinned,
                     visibility, team_id, info_type_id, parent_id, data, created_by, created_at, updated_by, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?15, ?16)",
+                 VALUES ({NEXT_ENTRY}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?15, ?16)"),
                 params![
                     kind, c.title, c.body, c.date_start, c.date_end, c.all_day, c.status, c.progress, c.pinned,
                     c.visibility, c.team_id, c.info_type_id, c.parent_id, serde_json::to_string(&c.data)?, user.id, n
@@ -1195,11 +1195,15 @@ pub async fn purge(
             activity::log(
                 &tx,
                 Some(user.id),
-                Act::admin(
-                    "entry.purged",
-                    "(deleted)",
-                    format!("Permanently deleted a {}", label(&old.kind)),
-                ),
+                Act {
+                    // So that no later entry gets its number: db::NEXT_ENTRY.
+                    entry_id: Some(id),
+                    ..Act::admin(
+                        "entry.purged",
+                        "(deleted)",
+                        format!("Permanently deleted a {}", label(&old.kind)),
+                    )
+                },
             )?;
             tx.commit()?;
             Ok(Json(json!({ "ok": true })))
@@ -1242,7 +1246,7 @@ pub async fn add_reading(
             let note: String = input.note.trim().chars().take(500).collect();
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO readings (entry_id, value, note, at, created_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+                &format!("INSERT INTO readings (id, entry_id, value, note, at, created_by) VALUES ({}, ?1, ?2, ?3, ?4, ?5)", next_by_clock("readings")),
                 params![id, input.value, note, at, user.id],
             )?;
             tx.execute("UPDATE entries SET updated_at = ?1, updated_by = ?2 WHERE id = ?3", params![now(), user.id, id])?;
@@ -1342,7 +1346,7 @@ pub async fn add_comment(
             let e = load_entry(conn, &user, id)?;
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO comments (entry_id, user_id, body, created_at) VALUES (?1, ?2, ?3, ?4)",
+                &format!("INSERT INTO comments (id, entry_id, user_id, body, created_at) VALUES ({}, ?1, ?2, ?3, ?4)", next_by_clock("comments")),
                 params![id, user.id, body, now()],
             )?;
             let cid = tx.last_insert_rowid();

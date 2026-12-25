@@ -280,9 +280,35 @@ fn end_access(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// Entries and teams made after the copy have numbers it can't know, and
+/// links to them are still about, so new ones start this much further on: more
+/// than are made between two copies.
+const SKIPPED: i64 = 10_000;
+
+/// A row of history that says so, and that the next numbers go by
+/// (`db::NEXT_ENTRY`). It is titled like a deleted entry, which nothing links
+/// to. A copy from any version has these columns.
+fn skip_numbers(conn: &Connection) -> AppResult<()> {
+    let last = |next: &str| {
+        let sql = format!("SELECT {next} - 1 + {SKIPPED}");
+        conn.query_row(&sql, [], |r| r.get::<_, i64>(0))
+    };
+    let (entry, team) = (last(db::NEXT_ENTRY)?, last(db::NEXT_TEAM)?);
+    let detail = format!(
+        "put back a copy of the database; new entries start at number {}",
+        entry + 1
+    );
+    conn.execute(
+        "INSERT INTO activity (at, action, entry_id, team_id, entry_title, visibility, detail)
+         VALUES (?1, 'entry.copy_restored', ?2, ?3, '(deleted)', 'admin', ?4)",
+        rusqlite::params![db::now(), entry, team, detail],
+    )?;
+    Ok(())
+}
+
 /// Puts a checked copy where the database belongs, with every sign-in, link
-/// and token in it ended. It never replaces a database: moving the old one
-/// away is for whoever owns it.
+/// and token in it ended, and the numbers given out since left out. It never
+/// replaces a database: moving the old one away is for whoever owns it.
 pub fn restore(copy_of: &Path, database: &Path) -> AppResult<Report> {
     let report = check(copy_of)?;
     let database = &real_path(database);
@@ -302,6 +328,9 @@ pub fn restore(copy_of: &Path, database: &Path) -> AppResult<Report> {
             ));
         }
     }
-    copy_and(&open_existing(copy_of)?, database, end_access)?;
+    copy_and(&open_existing(copy_of)?, database, |conn| {
+        end_access(conn)?;
+        skip_numbers(conn)
+    })?;
     Ok(report)
 }

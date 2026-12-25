@@ -107,7 +107,10 @@ async fn a_copy_made_under_heavy_writes_is_one_moment_and_restores() {
         assert_eq!(restore(copy, &restored).unwrap(), *report);
         let entries = rows(&restored, "SELECT id, body FROM entries ORDER BY id");
         assert!(entries == everything[..n], "copy {i} differs");
-        let history = rows(&restored, "SELECT id, action FROM activity ORDER BY id");
+        let history = rows(
+            &restored,
+            "SELECT id, action FROM activity WHERE action = 'a' ORDER BY id",
+        );
         assert_eq!(history.len(), n, "copy {i} has half a change");
         // The app opens it and writes on.
         let db = Db::open(&restored).unwrap();

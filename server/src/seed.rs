@@ -299,10 +299,12 @@ pub fn seed_demo(conn: &mut Connection) -> AppResult<Vec<SeededUser>> {
         params![review, ago(40)],
     )?;
 
+    // Their members see private history only from after a team was made.
+    let before = ts(chrono::Utc::now() - chrono::Duration::days(365));
     let team = |name: &str, kind: &str, desc: &str, color: &str, tags: Value| -> AppResult<i64> {
         tx.execute(
             "INSERT INTO teams (name, kind, description, color, followed_tags, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![name, kind, desc, color, tags.to_string(), n],
+            params![name, kind, desc, color, tags.to_string(), before],
         )?;
         Ok(tx.last_insert_rowid())
     };

@@ -29,6 +29,10 @@ struct Fake {
     /// The account that signs in, and how long an insert takes.
     account: String,
     insert_ms: u64,
+    /// The same for a delete, and for each of the pages of a listing.
+    delete_ms: u64,
+    pages: usize,
+    page_ms: u64,
     /// The account can't see the calendar; an event was deleted in Google.
     no_access: bool,
     event_gone: bool,
@@ -79,7 +83,8 @@ async fn fake_google() -> (String, Shared) {
                 Json(json!({ "id": id }))
             })
             .get(|State(s): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
-                {
+                let page: usize = q.get("pageToken").map_or(1, |t| t.parse().unwrap());
+                let (pages, wait) = {
                     let mut f = s.lock().unwrap();
                     f.list_calls += 1;
                     if f.no_access {
@@ -88,7 +93,14 @@ async fn fake_google() -> (String, Shared) {
                     if q.get("maxResults").map(String::as_str) != Some("1") {
                         f.listed_from = q.get("syncToken").cloned();
                     }
-                }
+                    (f.pages, f.page_ms)
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                let (next, done) = if page < pages {
+                    (json!((page + 1).to_string()), Value::Null)
+                } else {
+                    (Value::Null, json!("sync-1"))
+                };
                 Json(json!({
                     "items": [
                         { "id": "ext1", "status": "confirmed", "summary": "Publisher call",
@@ -97,7 +109,8 @@ async fn fake_google() -> (String, Shared) {
                           "extendedProperties": { "private": { "roma_entry_id": "1" } },
                           "start": { "date": "2026-03-21" }, "end": { "date": "2026-03-22" } }
                     ],
-                    "nextSyncToken": "sync-1"
+                    "nextPageToken": next,
+                    "nextSyncToken": done
                 }))
                 .into_response()
             }),
@@ -105,6 +118,8 @@ async fn fake_google() -> (String, Shared) {
         .route(
             "/calendars/{cal}/events/{id}",
             delete(|State(s): State<Shared>, Path((_c, id)): Path<(String, String)>| async move {
+                let wait = s.lock().unwrap().delete_ms;
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
                 let mut f = s.lock().unwrap();
                 if f.no_access || f.event_gone {
                     return StatusCode::NOT_FOUND;
@@ -398,10 +413,10 @@ async fn an_entry_deleted_while_it_is_sent_leaves_google() {
     tokio::join!(sync(&mut c), async {
         tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
         purge(&mut other, &e).await;
-        // The number of the newest entry is used again, here by a note.
+        // An entry made meanwhile is not taken for it.
         let note = json!({ "kind": "note", "title": "Something else" });
         let note = ok(&mut other, "POST", "/api/entries", note).await;
-        assert_eq!(note["id"], e["id"]);
+        assert_ne!(note["id"], e["id"]);
     });
     assert_eq!(fake.lock().unwrap().inserted.len(), 1);
     assert_eq!(sync(&mut c).await["removed"], 1);
@@ -559,6 +574,96 @@ async fn a_sync_whose_request_is_cut_off_doubles_nothing() {
     assert!(asked.is_err(), "the request was dropped in the middle");
     assert_eq!(sync(&mut c).await["pushed"], 0, "the first one ran on");
     assert_eq!(fake.lock().unwrap().inserted.len(), 3);
+}
+
+/// Until Google has seen enough of a sync for what comes next.
+async fn until(fake: &Shared, seen: impl Fn(&Fake) -> bool) {
+    while !seen(&fake.lock().unwrap()) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+/// Whoever waits for the running sync stops it early, until they are gone.
+#[tokio::test]
+async fn a_waiter_that_is_cut_off_stops_no_later_sync() {
+    let (mut c, fake) = connected().await;
+    for i in 0..4 {
+        meeting(&mut c, &format!("Day {i}")).await;
+    }
+    fake.lock().unwrap().insert_ms = 500;
+    let (mut o, mut o2) = (c.clone(), c.clone());
+    let (sum, cut) = tokio::join!(sync(&mut c), async {
+        until(&fake, |f| !f.inserted.is_empty()).await;
+        let asked = call(&o.0, &mut o.1, "DELETE", "/api/google", json!({}));
+        let soon = std::time::Duration::from_millis(100);
+        tokio::time::timeout(soon, asked).await.is_err()
+    });
+    assert!(cut);
+    let again = sync(&mut o2).await;
+    let sent = |s: &Value| s["pushed"].as_u64().unwrap();
+    assert_eq!(sent(&sum) + sent(&again), 4, "{sum} {again}");
+}
+
+/// A sync that deletes or lists stops for whoever waits too, not only one
+/// that sends, and the next one does what it left.
+#[tokio::test]
+async fn a_long_delete_or_listing_stops_for_whoever_waits() {
+    let (mut c, fake) = connected().await;
+    let mut other = c.clone();
+    let mut all = vec![];
+    for i in 0..6 {
+        all.push(meeting(&mut c, &format!("Day {i}")).await);
+    }
+    sync(&mut c).await;
+    for e in &all {
+        purge(&mut c, e).await;
+    }
+    fake.lock().unwrap().delete_ms = 300;
+    let (sum, ()) = tokio::join!(sync(&mut c), async {
+        until(&fake, |f| !f.deleted.is_empty()).await;
+        connect(&mut other).await;
+    });
+    let removed = |s: &Value| s["removed"].as_u64().unwrap();
+    assert!((1..6).contains(&removed(&sum)), "{sum}");
+    assert_eq!(removed(&sum) + removed(&sync(&mut c).await), 6);
+
+    fake.lock().unwrap().pages = 6;
+    fake.lock().unwrap().page_ms = 300;
+    let before = fake.lock().unwrap().list_calls;
+    tokio::join!(sync(&mut c), async {
+        until(&fake, |f| f.list_calls > before).await;
+        let shared = json!({ "calendar_id": "studio@group.calendar.example" });
+        ok(&mut other, "PUT", "/api/google", shared).await;
+    });
+    let calls = fake.lock().unwrap().list_calls - before;
+    assert!((1..6).contains(&calls), "{calls}");
+    fake.lock().unwrap().page_ms = 0;
+    assert_eq!(sync(&mut c).await["pulled"], 6, "every page");
+}
+
+/// Google may not say whose account it is. Its "primary" calendar could then
+/// be anybody's, so the event ids from before count for nothing.
+#[tokio::test]
+async fn an_account_without_an_address_is_never_taken_for_the_last_one() {
+    for disconnect in [true, false] {
+        let (mut c, fake) = connected().await;
+        fake.lock().unwrap().account = String::new();
+        connect(&mut c).await;
+        meeting(&mut c, "Weekly sync").await;
+        assert_eq!(sync(&mut c).await["pushed"], 1);
+        if disconnect {
+            ok(&mut c, "DELETE", "/api/google", json!({})).await;
+        }
+        connect(&mut c).await;
+        assert_eq!(sync(&mut c).await["pushed"], 1, "{disconnect}");
+        assert_eq!(fake.lock().unwrap().listed_from, None);
+        // A shared calendar is the same one, whoever signs in.
+        let shared = json!({ "calendar_id": "studio@group.calendar.example" });
+        ok(&mut c, "PUT", "/api/google", shared).await;
+        assert_eq!(sync(&mut c).await["pushed"], 1);
+        connect(&mut c).await;
+        assert_eq!(sync(&mut c).await["pushed"], 0);
+    }
 }
 
 #[tokio::test]

@@ -97,6 +97,8 @@ async fn a_change_whose_history_row_fails_is_not_kept() {
         "email": "avery@studio.example", "password": pw });
     let (status, _) = send(&app, &mut cookie, &("POST", "/api/setup", setup)).await;
     assert_eq!(status, 200);
+    let small = include_str!("small_numbers.sql");
+    state.db.with(|c| Ok(c.execute_batch(small)?)).unwrap();
     let person = "INSERT INTO users (email, name, role, password_hash, created_at)
                   VALUES ('kit@studio.example', 'Kit', 'member', 'x', '2026-01-01T00:00:00Z')";
     state.db.with(|c| Ok(c.execute(person, [])?)).unwrap();
