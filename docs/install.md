@@ -118,8 +118,11 @@ Stop the app, replace the program and `web/` with the new download (keep
 `data/` and `dashboard.env`), start it again. Database changes apply
 automatically, after the app has put a copy of the database in `data/backups/`.
 An older program refuses a database that a newer one changed. To go back a
-version, restore that copy as above, still with the newer program, which ends
-old sign-ins and links. Then put the older one back and start it.
+version, use that copy and the five steps above, with one more in the middle:
+- Do steps 1 to 3 with the newer program, which ends old sign-ins and links.
+- Put the older program and its `web/` back **before you start the app again**:
+  the newer one would change the restored database as soon as it starts.
+- Go on with step 4.
 
 ## Google Calendar
 Optional. See [google-calendar.md](google-calendar.md).
