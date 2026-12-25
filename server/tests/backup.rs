@@ -390,6 +390,48 @@ fn the_commands_make_check_and_restore_a_copy() {
     drop(live);
 }
 
+/// The settings file named in docs/deploy.md decides where the database goes,
+/// and then nothing is made beside the program: the service can't write there.
+#[test]
+fn a_settings_file_decides_where_a_copy_is_restored() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(dir.file("opt/web")).unwrap();
+    std::fs::write(dir.file("opt/web/index.html"), "").unwrap();
+    let program = dir.file(&format!(
+        "opt/dashboard-server{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let built = env!("CARGO_BIN_EXE_dashboard-server");
+    if std::fs::hard_link(built, &program).is_err() {
+        std::fs::copy(built, &program).unwrap();
+    }
+    let settings = dir.file("roma.env");
+    let database = dir.file("var/dashboard.sqlite3");
+    let named = format!("DASHBOARD_DATABASE={}\n", database.display());
+    std::fs::write(&settings, named).unwrap();
+    drop(Db::open(&dir.file("copy.sqlite3")).unwrap());
+    let restore = |settings: Option<&Path>| {
+        let mut run = Command::new(&program);
+        run.arg("restore").arg(dir.file("copy.sqlite3"));
+        run.env_remove("DASHBOARD_DATABASE");
+        match settings {
+            Some(file) => run.env("DASHBOARD_CONFIG", file),
+            None => run.env_remove("DASHBOARD_CONFIG"),
+        };
+        let out = run.output().unwrap();
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(out.status.success(), "{text}");
+        text
+    };
+    let said = restore(Some(&settings));
+    let first = said.lines().next().unwrap();
+    assert_eq!(first, format!("Restored {}", database.display()));
+    assert!(database.exists() && !dir.file("opt/data").exists());
+    // Without one it is the installed folder's own.
+    restore(None);
+    assert!(dir.file("opt/data/dashboard.sqlite3").exists());
+}
+
 /// A copy still holds what was signed out, used up or revoked after it was
 /// made. None of it opens the restored studio; accounts and history stay.
 #[test]
