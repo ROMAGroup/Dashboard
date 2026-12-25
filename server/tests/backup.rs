@@ -447,6 +447,45 @@ fn a_restore_ends_every_sign_in_link_and_token() {
     assert_eq!(rows(&to, kept), want);
 }
 
+/// The clean-up may fail at its first step, its last or between. Then there
+/// is no database to start, nothing half done beside it, and once the cause
+/// is gone the same restore works.
+#[test]
+fn a_restore_that_stops_halfway_leaves_nothing_to_start() {
+    let dir = Dir::new();
+    let live = dir.file("t.sqlite3");
+    drop(Db::open(&live).unwrap());
+    let conn = Connection::open(&live).unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, email, name, role, password_hash, created_at)
+             VALUES (1, 'kit@studio.example', 'Kit', 'admin', 'pw', '2026-01-01');
+         INSERT INTO sessions VALUES ('s', 1, '2026-01-01', '2999-01-01', '2026-01-01', '');
+         INSERT INTO projects (id, slug, name, visibility, created_at, updated_at)
+             VALUES (1, 'k', 'K', 'studio', '2026-01-01', '2026-01-01');
+         INSERT INTO project_tokens (project_id, name, scope, token_hash, created_at)
+             VALUES (1, 'on', 'ingest', 'a', '2026-01-01');",
+    )
+    .unwrap();
+    let to = dir.file("back/t.sqlite3");
+    for step in [
+        "DELETE ON sessions",
+        "UPDATE ON users",
+        "UPDATE ON project_tokens",
+    ] {
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER stop BEFORE {step} BEGIN SELECT RAISE(ABORT, 'stopped'); END"
+        ))
+        .unwrap();
+        let (made, _) = backup(&live, &dir.file(&step.replace(' ', "-"))).unwrap();
+        assert!(restore(&made, &to).is_err(), "{step}");
+        assert_eq!(dir.names("back"), Vec::<String>::new(), "{step}");
+        conn.execute_batch("DROP TRIGGER stop").unwrap();
+    }
+    let (made, _) = backup(&live, &dir.file("whole")).unwrap();
+    restore(&made, &to).unwrap();
+    assert_eq!(dir.names("back"), ["t.sqlite3"]);
+}
+
 /// Going back a version restores a copy from before some tables existed.
 #[test]
 fn a_copy_from_an_old_version_restores_too() {

@@ -87,17 +87,29 @@ wrote and their password hashes, so keep it as private as `data/`. The settings
 in `dashboard.env` are not in it.
 
 Try a copy now and then: `dashboard-server restore --check <copy>` reads all of
-it and says what it holds. To go back to one, stop the app, move the old
-`data/dashboard.sqlite3` and any `-wal` and `-shm` files beside it somewhere
-safe, run `dashboard-server restore <copy>` and start the app.
+it and says what it holds.
 
-A copy is from before whatever you took away since. So a restore signs everyone
-out and ends all invites, reset links, calendar links, badge keys and the tokens
-that upload or read reports; make new ones where they are needed. Accounts are
-as they were in the copy. Before you let others in again, sign in and look
-through them: whoever was deactivated since is active again, and roles and
-passwords that were changed since are the old ones. A Google Calendar that was
-disconnected since is connected again.
+To go back to a copy, which is from before whatever you took away since:
+1. Turn off the tunnel or proxy, so that nobody else can reach the app: whoever
+   was deactivated since the copy could sign in again with their old password.
+2. Stop the app. Move the old `data/dashboard.sqlite3` and any `-wal` and
+   `-shm` files beside it somewhere safe.
+3. Run `dashboard-server restore <copy>`. It signs everyone out and ends all
+   invites, reset links, calendar links, badge keys and the tokens that upload
+   or read reports.
+4. The app takes a sign-in only at its own address, so give it one on this
+   computer for now. In `dashboard.env`, change these and note what was there:
+   ```
+   DASHBOARD_PUBLIC_ORIGIN=http://localhost:8080
+   DASHBOARD_COOKIE_SECURE=false
+   DASHBOARD_TRUST_PROXY=false
+   ```
+   Start the app and sign in at that address. Everything else is as it was in
+   the copy, so put right what changed since: who is deactivated, roles,
+   passwords, teams, who may see a project or an entry, and whether Google
+   Calendar is connected.
+5. Stop the app, put the three settings back and start it. Then turn the tunnel
+   or proxy on again, and make new links and tokens where they are needed.
 
 Settings > Data downloads a JSON export to read elsewhere. It can't be restored.
 
@@ -105,8 +117,9 @@ Settings > Data downloads a JSON export to read elsewhere. It can't be restored.
 Stop the app, replace the program and `web/` with the new download (keep
 `data/` and `dashboard.env`), start it again. Database changes apply
 automatically, after the app has put a copy of the database in `data/backups/`.
-An older program refuses a database that a newer one changed: to go back a
-version, restore that copy.
+An older program refuses a database that a newer one changed. To go back a
+version, restore that copy as above, still with the newer program, which ends
+old sign-ins and links. Then put the older one back and start it.
 
 ## Google Calendar
 Optional. See [google-calendar.md](google-calendar.md).
