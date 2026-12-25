@@ -97,6 +97,9 @@ To go back to a copy, which is from before whatever you took away since:
 3. Run `dashboard-server restore <copy>`. It signs everyone out and ends all
    invites, reset links, calendar links, badge keys and the tokens that upload
    or read reports.
+   For example, in a terminal in the app's folder:
+   `.\dashboard-server restore data\backups\<name of the copy>` on Windows,
+   `./dashboard-server restore data/backups/<name of the copy>` elsewhere.
 4. The app takes a sign-in only at its own address, so give it one on this
    computer for now. In `dashboard.env`, change these and note what was there:
    ```
@@ -114,15 +117,27 @@ To go back to a copy, which is from before whatever you took away since:
 Settings > Data downloads a JSON export to read elsewhere. It can't be restored.
 
 ## Updating
-Stop the app, replace the program and `web/` with the new download (keep
-`data/` and `dashboard.env`), start it again. Database changes apply
-automatically, after the app has put a copy of the database in `data/backups/`.
-An older program refuses a database that a newer one changed. To go back a
-version, use that copy and the five steps above, with one more in the middle:
-- Do steps 1 to 3 with the newer program, which ends old sign-ins and links.
-- Put the older program and its `web/` back **before you start the app again**:
-  the newer one would change the restored database as soon as it starts.
-- Go on with step 4.
+Stop the app, move the program and `web/` somewhere safe in case you want them
+back, put the new download's in their place (keep `data/` and
+`dashboard.env`), and start it again. Database changes apply automatically,
+after the app has put a copy of the database in `data/backups/`. An update
+that changes nothing in the database makes no copy.
+
+To go back a version, look in `data/backups/` for the copy that update made:
+`version-<number>-<date>-<time>.sqlite3`, with the date and time (UTC) of the
+first start after the update. The number is the database's, not the app's.
+- **No copy from that update?** Then restore nothing: an older copy would lose
+  what was written since. Stop the app, put the older program and its `web/`
+  back and start it.
+- **There is one?** The older program can't use the database as it is now, so
+  go back to that copy. Everything written since the update is lost, so keep
+  the database you move away in step 2. Follow the five steps above, with one
+  more in the middle:
+  - Do steps 1 to 3 with the newer program, which ends old sign-ins and links.
+  - Put the older program and its `web/` back **before you start the app
+    again**: the newer one would change the restored database as soon as it
+    starts.
+  - Go on with step 4.
 
 ## Google Calendar
 Optional. See [google-calendar.md](google-calendar.md).
