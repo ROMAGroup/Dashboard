@@ -85,9 +85,12 @@ Start the service and read the log (`journalctl -u roma-dashboard`). It prints a
 one-time setup code. Open the site, enter the code, and create the first admin.
 Or create one from the shell:
 ```sh
-ADMIN_EMAIL=you@example.com ADMIN_NAME="Your Name" \
-  dashboard-server create-admin   # reads the password from stdin
+sudo -u roma-dashboard env DASHBOARD_CONFIG=/etc/roma-dashboard.env \
+  ADMIN_EMAIL=you@example.com ADMIN_NAME="Your Name" \
+  /opt/roma-dashboard/dashboard-server create-admin   # reads the password from stdin
 ```
+A program you run by hand reads the service's settings only when
+`DASHBOARD_CONFIG` names them. Without that it uses another database.
 Then invite everyone from Settings > People.
 
 ## Watching it
@@ -100,7 +103,10 @@ Then invite everyone from Settings > People.
 ## Backups
 `dashboard-server backup <folder>` as the service user, on a schedule, and
 keep copies off the machine. It is safe while the service runs; copying the
-files is not. For example, daily with systemd:
+files is not. For example, daily with systemd, after making the folder:
+```sh
+sudo install -d -o roma-dashboard -m 700 /var/backups/roma-dashboard
+```
 
 ```ini
 # /etc/systemd/system/roma-dashboard-backup.service
@@ -118,10 +124,29 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 ```
+Turn it on, make the first copy now and look at it:
+```sh
+sudo systemctl enable --now roma-dashboard-backup.timer
+sudo systemctl start roma-dashboard-backup.service
+sudo ls -l /var/backups/roma-dashboard
+```
 
-Checking and restoring a copy: [install.md](install.md#backups).
+Checking and restoring a copy: [install.md](install.md#backups). Here, stop the
+service and restore with its settings:
+```sh
+sudo -u roma-dashboard env DASHBOARD_CONFIG=/etc/roma-dashboard.env \
+  /opt/roma-dashboard/dashboard-server restore <copy>
+```
+Its first line must name the database in `DASHBOARD_DATABASE`. Where that guide
+says `dashboard.env` or `data/`, use `/etc/roma-dashboard.env` and the folder of
+`DASHBOARD_DATABASE`. For its step 4, run
+`ssh -L 8080:127.0.0.1:8080 <server>` on your own computer and leave it open:
+`http://localhost:8080` in your browser is then the server's Dashboard.
 
 ## Upgrading
 Replace the binary and `web/`, restart. Migrations run on start, after a copy
 of the database goes to `backups/` beside it. If that copy can't be made, the
 service doesn't start and nothing is changed.
+
+To go back a version, keep the old binary and `web/`, and follow
+[install.md](install.md#updating) with the command above.

@@ -128,7 +128,9 @@ To go back a version, look in `data/backups/` for the copy that update made:
 first start after the update. The number is the database's, not the app's.
 - **No copy from that update?** Then restore nothing: an older copy would lose
   what was written since. Stop the app, put the older program and its `web/`
-  back and start it.
+  back and start it. If it says that the database is a newer version than it
+  knows, that update did make a copy: put the newer program back and look for
+  the copy where you keep the others.
 - **There is one?** The older program can't use the database as it is now, so
   go back to that copy. Everything written since the update is lost, so keep
   the database you move away in step 2. Follow the five steps above, with one
@@ -138,6 +140,10 @@ first start after the update. The number is the database's, not the app's.
     again**: the newer one would change the restored database as soon as it
     starts.
   - Go on with step 4.
+
+To go back more than one update, take the copy from the oldest of them that made
+one, and put back the program from before all of them. Didn't keep that program?
+Get it where you got the others.
 
 ## Google Calendar
 Optional. See [google-calendar.md](google-calendar.md).

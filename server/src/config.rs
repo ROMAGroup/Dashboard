@@ -120,14 +120,11 @@ impl Config {
         };
         let mut defaults = std::collections::HashMap::new();
         if let Some(dir) = exe_dir.filter(|d| d.join("web").join("index.html").is_file()) {
-            let data = dir.join("data");
-            crate::backup::create_private_dir(&data)
-                .map_err(|e| format!("creating {}: {e}", data.display()))?;
+            // Only names `data/`: whoever writes the database makes its folder,
+            // and a service with a database elsewhere may not write here.
+            let database = dir.join("data").join("dashboard.sqlite3");
             defaults.insert("DASHBOARD_WEB_DIR", dir.join("web").display().to_string());
-            defaults.insert(
-                "DASHBOARD_DATABASE",
-                data.join("dashboard.sqlite3").display().to_string(),
-            );
+            defaults.insert("DASHBOARD_DATABASE", database.display().to_string());
         }
         Self::from_lookup(|k| {
             std::env::var(k)
