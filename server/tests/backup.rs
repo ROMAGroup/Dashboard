@@ -378,7 +378,7 @@ fn the_commands_make_check_and_restore_a_copy() {
     let (ok, text) = run("live.sqlite3", &["restore", &copy]);
     assert!(!ok && text.contains("already exists"), "{text}");
     let (ok, text) = run("new/t.sqlite3", &["restore", &copy]);
-    assert!(ok, "{text}");
+    assert!(ok && text.contains("Everyone is signed out"), "{text}");
     drop(Db::open(&dir.file("new/t.sqlite3")).unwrap());
     for wrong in [
         &["backup"][..],
@@ -388,6 +388,113 @@ fn the_commands_make_check_and_restore_a_copy() {
         assert!(!run("live.sqlite3", wrong).0, "{wrong:?}");
     }
     drop(live);
+}
+
+/// A copy still holds what was signed out, used up or revoked after it was
+/// made. None of it opens the restored studio; accounts and history stay.
+#[test]
+fn a_restore_ends_every_sign_in_link_and_token() {
+    let dir = Dir::new();
+    let live = dir.file("t.sqlite3");
+    drop(Db::open(&live).unwrap());
+    let conn = Connection::open(&live).unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, email, name, role, password_hash, calendar_token_hash, created_at)
+             VALUES (1, 'kit@studio.example', 'Kit', 'admin', 'pw', 'feed', '2026-01-01');
+         INSERT INTO sessions VALUES ('s', 1, '2026-01-01', '2999-01-01', '2026-01-01', '');
+         INSERT INTO known_places VALUES (1, 'p', '2999-01-01');
+         INSERT INTO oauth_states VALUES ('o', 1, '2026-01-01');
+         INSERT INTO invites (token_hash, role, created_by, created_at, expires_at)
+             VALUES ('open', 'admin', 1, '2026-01-01', '2999-01-01');
+         INSERT INTO invites (token_hash, role, created_by, created_at, expires_at, used_at, used_by)
+             VALUES ('used', 'admin', 1, '2026-01-01', '2999-01-01', '2026-01-02', 1);
+         INSERT INTO projects (id, slug, name, visibility, badge_key, created_at, updated_at)
+             VALUES (1, 'k', 'K', 'studio', 'badge', '2026-01-01', '2026-01-01');
+         INSERT INTO project_tokens (project_id, name, scope, token_hash, created_at, revoked_at)
+             VALUES (1, 'on', 'ingest', 'a', '2026-01-01', NULL),
+                    (1, 'off', 'read', 'b', '2026-01-01', '2026-01-03');",
+    )
+    .unwrap();
+    let (made, _) = backup(&live, &dir.file("copy")).unwrap();
+    let to = dir.file("back/t.sqlite3");
+    restore(&made, &to).unwrap();
+
+    // How many of each still open something, in the copy and once restored.
+    let open = |path: &Path| {
+        rows(
+            path,
+            "SELECT COUNT(*), 'sessions' FROM sessions
+             UNION ALL SELECT COUNT(*), 'places' FROM known_places
+             UNION ALL SELECT COUNT(*), 'oauth' FROM oauth_states
+             UNION ALL SELECT COUNT(*), 'invites' FROM invites WHERE used_at IS NULL
+             UNION ALL SELECT COUNT(*), 'feeds' FROM users WHERE calendar_token_hash IS NOT NULL
+             UNION ALL SELECT COUNT(*), 'badges' FROM projects WHERE badge_key IS NOT NULL
+             UNION ALL SELECT COUNT(*), 'tokens' FROM project_tokens WHERE revoked_at IS NULL",
+        )
+    };
+    let all = |n: i64| {
+        [
+            "sessions", "places", "oauth", "invites", "feeds", "badges", "tokens",
+        ]
+        .map(|w| (n, w.to_string()))
+    };
+    assert_eq!(open(&made), all(1), "a backup itself is left as it is");
+    assert_eq!(open(&to), all(0));
+    let kept = "SELECT id, password_hash FROM users
+                UNION ALL SELECT used_by, token_hash FROM invites
+                UNION ALL SELECT project_id, revoked_at FROM project_tokens WHERE name = 'off'";
+    let want = [(1, "pw"), (1, "used"), (1, "2026-01-03")].map(|(n, t)| (n, t.to_string()));
+    assert_eq!(rows(&to, kept), want);
+}
+
+/// The clean-up may fail at its first step, its last or between. Then there
+/// is no database to start, nothing half done beside it, and once the cause
+/// is gone the same restore works.
+#[test]
+fn a_restore_that_stops_halfway_leaves_nothing_to_start() {
+    let dir = Dir::new();
+    let live = dir.file("t.sqlite3");
+    drop(Db::open(&live).unwrap());
+    let conn = Connection::open(&live).unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, email, name, role, password_hash, created_at)
+             VALUES (1, 'kit@studio.example', 'Kit', 'admin', 'pw', '2026-01-01');
+         INSERT INTO sessions VALUES ('s', 1, '2026-01-01', '2999-01-01', '2026-01-01', '');
+         INSERT INTO projects (id, slug, name, visibility, created_at, updated_at)
+             VALUES (1, 'k', 'K', 'studio', '2026-01-01', '2026-01-01');
+         INSERT INTO project_tokens (project_id, name, scope, token_hash, created_at)
+             VALUES (1, 'on', 'ingest', 'a', '2026-01-01');",
+    )
+    .unwrap();
+    let to = dir.file("back/t.sqlite3");
+    for step in [
+        "DELETE ON sessions",
+        "UPDATE ON users",
+        "UPDATE ON project_tokens",
+    ] {
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER stop BEFORE {step} BEGIN SELECT RAISE(ABORT, 'stopped'); END"
+        ))
+        .unwrap();
+        let (made, _) = backup(&live, &dir.file(&step.replace(' ', "-"))).unwrap();
+        assert!(restore(&made, &to).is_err(), "{step}");
+        assert_eq!(dir.names("back"), Vec::<String>::new(), "{step}");
+        conn.execute_batch("DROP TRIGGER stop").unwrap();
+    }
+    let (made, _) = backup(&live, &dir.file("whole")).unwrap();
+    restore(&made, &to).unwrap();
+    assert_eq!(dir.names("back"), ["t.sqlite3"]);
+}
+
+/// Going back a version restores a copy from before some tables existed.
+#[test]
+fn a_copy_from_an_old_version_restores_too() {
+    let dir = Dir::new();
+    let old = dir.file("old.sqlite3");
+    at_version(&old, 1);
+    let to = dir.file("back/t.sqlite3");
+    assert_eq!(restore(&old, &to).unwrap().version, 1);
+    drop(Db::open(&to).unwrap());
 }
 
 /// A start or a backup that is killed while it copies leaves a file as big as

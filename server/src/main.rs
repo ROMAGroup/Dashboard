@@ -25,6 +25,16 @@ USAGE:
 Configuration is read from environment variables, then from dashboard.env next
 to this program (or the file DASHBOARD_CONFIG names). See .env.example.";
 
+const AFTER_RESTORE: &str = "\
+Everyone is signed out. Invites, reset links, calendar links, badge keys and
+the tokens that upload or read reports have ended: make new ones where they
+are needed.
+
+Accounts are as they were in this copy. Before you let others in again, sign
+in and look through them: whoever was deactivated since is active again, and
+roles and passwords that were changed since are the old ones. A Google
+Calendar that was disconnected since is connected again.";
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -69,7 +79,8 @@ fn copies(config: &Config, cmd: &str, args: &[&str]) {
         }
         ("restore", [file]) if !file.starts_with('-') => {
             let to = &config.database_path;
-            backup::restore(file.as_ref(), to).map(|r| format!("Restored {}\n{r}", to.display()))
+            backup::restore(file.as_ref(), to)
+                .map(|r| format!("Restored {}\n{r}\n{AFTER_RESTORE}", to.display()))
         }
         _ => fail(&format!("{cmd} needs one file\n\n{USAGE}")),
     };
