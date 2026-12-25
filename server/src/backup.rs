@@ -152,6 +152,15 @@ fn ensure_free(path: &Path) -> AppResult<()> {
 /// Writes beside the final name first, so that whatever has that name is
 /// whole.
 pub(crate) fn copy(source: &Connection, to: &Path) -> AppResult<()> {
+    copy_and(source, to, |_| Ok(()))
+}
+
+/// As `copy`, with a `change` to the new file before it has its name.
+fn copy_and(
+    source: &Connection,
+    to: &Path,
+    change: impl FnOnce(&Connection) -> AppResult<()>,
+) -> AppResult<()> {
     let to = &real_path(to);
     ensure_free(to)?;
     let mut partial = to.as_os_str().to_owned();
@@ -173,6 +182,7 @@ pub(crate) fn copy(source: &Connection, to: &Path) -> AppResult<()> {
         }
         // One file on its own, with no write-ahead log beside it.
         target.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
+        change(&target)?;
         drop(target);
         file.sync_all()
             .map_err(|e| failed("can't write", &partial, e))?;
@@ -242,8 +252,37 @@ pub fn check(path: &Path) -> AppResult<Report> {
     })
 }
 
-/// Puts a checked copy where the database belongs. It never replaces one:
-/// moving the old one away is for whoever owns it.
+/// Ends whatever opens the studio without a password. An older copy still
+/// holds what was signed out, used up or revoked after it was made, and
+/// nothing in it tells which. A copy from an older version may lack a table.
+fn end_access(conn: &Connection) -> AppResult<()> {
+    let at = db::now();
+    for (table, end) in [
+        ("sessions", "DELETE FROM sessions"),
+        ("known_places", "DELETE FROM known_places"),
+        ("oauth_states", "DELETE FROM oauth_states"),
+        ("invites", "DELETE FROM invites WHERE used_at IS NULL"),
+        ("users", "UPDATE users SET calendar_token_hash = NULL"),
+        ("projects", "UPDATE projects SET badge_key = NULL"),
+        (
+            "project_tokens",
+            "UPDATE project_tokens SET revoked_at = ?1 WHERE revoked_at IS NULL",
+        ),
+    ] {
+        if conn.table_exists(None, table)? {
+            let mut stmt = conn.prepare(end)?;
+            match stmt.parameter_count() {
+                0 => stmt.execute([])?,
+                _ => stmt.execute([&at])?,
+            };
+        }
+    }
+    Ok(())
+}
+
+/// Puts a checked copy where the database belongs, with every sign-in, link
+/// and token in it ended. It never replaces a database: moving the old one
+/// away is for whoever owns it.
 pub fn restore(copy_of: &Path, database: &Path) -> AppResult<Report> {
     let report = check(copy_of)?;
     let database = &real_path(database);
@@ -263,6 +302,6 @@ pub fn restore(copy_of: &Path, database: &Path) -> AppResult<Report> {
             ));
         }
     }
-    copy(&open_existing(copy_of)?, database)?;
+    copy_and(&open_existing(copy_of)?, database, end_access)?;
     Ok(report)
 }

@@ -91,6 +91,14 @@ it and says what it holds. To go back to one, stop the app, move the old
 `data/dashboard.sqlite3` and any `-wal` and `-shm` files beside it somewhere
 safe, run `dashboard-server restore <copy>` and start the app.
 
+A copy is from before whatever you took away since. So a restore signs everyone
+out and ends all invites, reset links, calendar links, badge keys and the tokens
+that upload or read reports; make new ones where they are needed. Accounts are
+as they were in the copy. Before you let others in again, sign in and look
+through them: whoever was deactivated since is active again, and roles and
+passwords that were changed since are the old ones. A Google Calendar that was
+disconnected since is connected again.
+
 Settings > Data downloads a JSON export to read elsewhere. It can't be restored.
 
 ## Updating
