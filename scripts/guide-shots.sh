@@ -65,7 +65,7 @@ shots() {
   # The image's browsers only work with the Playwright version it is named
   # after, so take the version from the installed package.
   docker run --rm --init --ipc=host --network=host --user "$(id -u):$(id -g)" \
-    -e HOME=/tmp -e GUIDE_URL -e GUIDE_EMAIL -e GUIDE_PASSWORD -e GUIDE_BROWSER -e GUIDE_OUT -e GUIDE_NOW -e GUIDE_LANES \
+    -e HOME=/tmp -e GUIDE_URL -e GUIDE_EMAIL -e GUIDE_PASSWORD -e GUIDE_BROWSER -e GUIDE_OUT -e GUIDE_NOW -e GUIDE_LANES -e GUIDE_DEBUG \
     -v "$root/web:$root/web:ro" -v "$out:$out" -w "$root/web" \
     "mcr.microsoft.com/playwright:v$(node -p 'require("playwright/package.json").version')-noble" \
     node scripts/guide-shots.mjs "$@"

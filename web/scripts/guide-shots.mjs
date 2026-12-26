@@ -202,6 +202,7 @@ async function take(p, s, phone) {
   const path = `${OUT}${s.name}.png`;
   const opts = { animations: "disabled", caret: "hide" };
   const taken = await (s.element ? p.locator(s.element).first().screenshot(opts) : p.screenshot({ ...opts, clip: s.clip }));
+  if (process.env.GUIDE_DEBUG) console.log(`STATE ${ENGINE} ${s.name}`, await p.evaluate(() => JSON.stringify({ focus: document.hasFocus(), hover: [...document.querySelectorAll(":hover")].slice(-1).map((e) => e.outerHTML.slice(0, 90))[0], active: document.activeElement?.outerHTML.slice(0, 60) }))); // temporary
   const before = await readFile(path).catch(() => Buffer.alloc(0));
   const same = looksSame(before, taken);
   if (!same) await writeFile(path, taken);
