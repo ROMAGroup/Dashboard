@@ -18,7 +18,8 @@ import it.
 # Each block runs from the repo root.
 # server (Rust: the version in rust-toolchain.toml)
 cd server
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && ../scripts/test.sh
+# (cargo test, with several test programs at once)
 
 # shared crates: report format and the dashboard-report uploader
 for c in crates/health-report crates/dashboard-report; do

@@ -80,7 +80,31 @@ jobs:
           workspaces: server
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: ../scripts/test.sh
+
+  measure-server: # temporary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install --no-self-update
+      - run: S=../scripts/test.sh bash ../scripts/measure.sh
+        working-directory: server
+
+  measure-guide: # temporary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: web
+      - run: docker pull -q "mcr.microsoft.com/playwright:v$(node -p 'require("playwright/package.json").version')-noble"
+        working-directory: web
+      - run: rustup toolchain install --no-self-update
+      - run: bash scripts/compare-guide.sh
 
   crates:
     # The report format and the uploader CLI the GitHub Action builds.
@@ -148,10 +172,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install --no-self-update # the version in rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: server
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -159,10 +179,23 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
         working-directory: web
+      # The image comes in while the server is built. The script starts it by
+      # the same name and waits for what is still on its way.
+      - run: nohup docker pull -q "mcr.microsoft.com/playwright:v$(node -p 'require("playwright/package.json").version')-noble" >/dev/null 2>&1 &
+        working-directory: web
+      - run: rustup toolchain install --no-self-update # the version in rust-toolchain.toml
+      # The server job's cache: this job runs on pull requests only, so one of
+      # its own is never on main, where every new pull request looks for it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          shared-key: server
+          save-if: false
       - run: scripts/guide-shots.sh
         env:
           GUIDE_BROWSERS: chromium firefox webkit
           GUIDE_DOCKER: 1
+          GUIDE_LANES: 3
           GUIDE_OUT: ${{ runner.temp }}/guide-pictures
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
