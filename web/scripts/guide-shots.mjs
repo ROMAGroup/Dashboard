@@ -197,12 +197,20 @@ const onConsole = (url, text) => {
   const own = ENGINE === "webkit" && text.startsWith("Refused to apply a stylesheet");
   (own ? refusedStyles : problems).push(`${url}: ${text}`);
 };
-async function take(p, s, phone) {
+async function newPage(ctx) {
+  const p = await ctx.newPage();
+  p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
+  p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));
+  return p;
+}
+
+/** Takes one picture, on a page of its own: Firefox keeps the mouse where the last click was, and would draw what lies there now as pointed at. */
+async function take(ctx, s, phone) {
+  const p = await newPage(ctx);
   await s.run(p);
   const path = `${OUT}${s.name}.png`;
   const opts = { animations: "disabled", caret: "hide" };
   const taken = await (s.element ? p.locator(s.element).first().screenshot(opts) : p.screenshot({ ...opts, clip: s.clip }));
-  if (process.env.GUIDE_DEBUG) console.log(`STATE ${ENGINE} ${s.name}`, await p.evaluate(() => JSON.stringify({ focus: document.hasFocus(), hover: [...document.querySelectorAll(":hover")].slice(-1).map((e) => e.outerHTML.slice(0, 90))[0], active: document.activeElement?.outerHTML.slice(0, 60) }))); // temporary
   const before = await readFile(path).catch(() => Buffer.alloc(0));
   const same = looksSame(before, taken);
   if (!same) await writeFile(path, taken);
@@ -216,6 +224,7 @@ async function take(p, s, phone) {
     await p.setViewportSize({ width: 1280, height: 800 });
   }
   if (s.after) await s.after(p);
+  await p.close();
   console.log(`${ENGINE}: ${same ? "same as before:" : "wrote"}`, process.env.GUIDE_OUT ? path : path.replace(OUT, "web/public/guide/"));
 }
 
@@ -230,14 +239,13 @@ async function lane(shots, phone, storageState, signedIn = () => {}) {
   });
   // Only the date stands still; timers keep running.
   if (process.env.GUIDE_NOW) await ctx.clock.setFixedTime(new Date(process.env.GUIDE_NOW));
-  const p = await ctx.newPage();
-  p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
-  p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));
   if (!storageState) {
+    const p = await newPage(ctx);
     await signIn(p);
+    await p.close();
     signedIn(await ctx.storageState());
   }
-  for (let s = shots.shift(); s; s = shots.shift()) await take(p, s, phone);
+  for (let s = shots.shift(); s; s = shots.shift()) await take(ctx, s, phone);
   await ctx.close();
 }
 
