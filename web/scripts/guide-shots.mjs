@@ -5,11 +5,9 @@
 //
 // Needs: GUIDE_URL (the demo server), GUIDE_EMAIL, GUIDE_PASSWORD.
 // Optional: GUIDE_NOW (the date the browser shows; the script gives the demo
-// server the same one), GUIDE_BROWSER (chromium, firefox or webkit),
-// GUIDE_OUT (where the pictures go) and GUIDE_LANES (how many desktop pictures
-// to take at the same time, each in a window of its own; default 1). CI's
-// guide-pictures job uses the last three to open every page in all three
-// browsers before a merge.
+// server the same one), GUIDE_BROWSER (chromium, firefox or webkit) and
+// GUIDE_OUT (where the pictures go). CI's guide-pictures job uses the last two
+// to open every page in all three browsers before a merge.
 //
 // Fails when a page crashes or logs an error, or a desktop table is cut off.
 
@@ -22,8 +20,6 @@ const OUT = process.env.GUIDE_OUT
   ? `${process.env.GUIDE_OUT.replace(/\/$/, "")}/`
   : new URL("../public/guide/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 const ENGINE = process.env.GUIDE_BROWSER || "chromium";
-const LANES = Number(process.env.GUIDE_LANES || 1);
-if (!Number.isInteger(LANES) || LANES < 1) throw new Error(`GUIDE_LANES must be a whole number from 1, not "${process.env.GUIDE_LANES}"`);
 const only = process.argv.slice(2);
 
 /** A moment for the page to settle, which ends only once it has drawn twice: on a busy machine the moment alone isn't enough. */
@@ -197,67 +193,45 @@ const onConsole = (url, text) => {
   const own = ENGINE === "webkit" && text.startsWith("Refused to apply a stylesheet");
   (own ? refusedStyles : problems).push(`${url}: ${text}`);
 };
-async function take(p, s, phone) {
-  // Firefox keeps the mouse where the last picture's click was, and draws what
-  // lies there on this page as pointed at. Nothing in the corner changes.
-  await p.mouse.move(0, 0);
-  await s.run(p);
-  const path = `${OUT}${s.name}.png`;
-  const opts = { animations: "disabled", caret: "hide" };
-  const taken = await (s.element ? p.locator(s.element).first().screenshot(opts) : p.screenshot({ ...opts, clip: s.clip }));
-  const before = await readFile(path).catch(() => Buffer.alloc(0));
-  const same = looksSame(before, taken);
-  if (!same) await writeFile(path, taken);
-  pictures++;
-  if (!phone) {
-    // The picture's width, then the narrowest that still shows every column.
-    for (const width of [1280, 1101]) {
-      await p.setViewportSize({ width, height: 800 });
-      for (const t of await cutOff(p)) problems.push(`${s.name} at ${width} px: ${t}`);
-    }
-    await p.setViewportSize({ width: 1280, height: 800 });
-  }
-  if (s.after) await s.after(p);
-  console.log(`${ENGINE}: ${same ? "same as before:" : "wrote"}`, process.env.GUIDE_OUT ? path : path.replace(OUT, "web/public/guide/"));
-}
-
-/** One window that takes the next picture of `shots` until none is left. Signs in unless it gets `storageState`. */
-async function lane(shots, phone, storageState, signedIn = () => {}) {
-  const ctx = await browser.newContext({
-    ...(phone ? phoneDevice : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }),
-    colorScheme: "light",
-    reducedMotion: "reduce",
-    timezoneId: "UTC",
-    storageState,
-  });
-  // Only the date stands still; timers keep running.
-  if (process.env.GUIDE_NOW) await ctx.clock.setFixedTime(new Date(process.env.GUIDE_NOW));
-  const p = await ctx.newPage();
-  p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
-  p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));
-  if (!storageState) {
+for (const scheme of ["light"]) {
+  for (const phone of [false, true]) {
+    const shots = SHOTS.filter((s) => !!s.phone === phone && (!only.length || only.includes(s.name)));
+    if (!shots.length) continue;
+    const ctx = await browser.newContext({
+      ...(phone ? phoneDevice : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }),
+      colorScheme: scheme,
+      reducedMotion: "reduce",
+      timezoneId: "UTC",
+    });
+    // Only the date stands still; timers keep running.
+    if (process.env.GUIDE_NOW) await ctx.clock.setFixedTime(new Date(process.env.GUIDE_NOW));
+    const p = await ctx.newPage();
+    p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
+    p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));
     await signIn(p);
-    signedIn(await ctx.storageState());
+    for (const s of shots) {
+      await s.run(p);
+      const path = `${OUT}${s.name}${scheme === "dark" ? ".dark" : ""}.png`;
+      const opts = { animations: "disabled", caret: "hide" };
+      const taken = await (s.element ? p.locator(s.element).first().screenshot(opts) : p.screenshot({ ...opts, clip: s.clip }));
+      const before = await readFile(path).catch(() => Buffer.alloc(0));
+      const same = looksSame(before, taken);
+      if (!same) await writeFile(path, taken);
+      pictures++;
+      if (!phone) {
+        // The picture's width, then the narrowest that still shows every column.
+        for (const width of [1280, 1101]) {
+          await p.setViewportSize({ width, height: 800 });
+          for (const t of await cutOff(p)) problems.push(`${s.name} at ${width} px: ${t}`);
+        }
+        await p.setViewportSize({ width: 1280, height: 800 });
+      }
+      if (s.after) await s.after(p);
+      console.log(`${ENGINE}: ${same ? "same as before:" : "wrote"}`, process.env.GUIDE_OUT ? path : path.replace(OUT, "web/public/guide/"));
+    }
+    await ctx.close();
   }
-  for (let s = shots.shift(); s; s = shots.shift()) await take(p, s, phone);
-  await ctx.close();
 }
-
-/** Signs in once, with `lanes` windows taking the pictures. */
-async function takeAll(phone, lanes) {
-  const shots = SHOTS.filter((s) => !!s.phone === phone && (!only.length || only.includes(s.name)));
-  if (!shots.length) return;
-  const more = [];
-  await lane(shots, phone, undefined, (state) => {
-    for (let i = 1; i < lanes; i++) more.push(lane(shots, phone, state));
-  });
-  await Promise.all(more);
-}
-
-if (LANES === 1) {
-  await takeAll(false, 1);
-  await takeAll(true, 1);
-} else await Promise.all([takeAll(false, LANES), takeAll(true, 1)]);
 await browser.close();
 if (refusedStyles.length > pictures) problems.push(`${refusedStyles.length} refused stylesheets for ${pictures} pictures; some are the app's:`, ...refusedStyles);
 if (problems.length) {

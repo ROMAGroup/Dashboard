@@ -10,7 +10,6 @@
 # opens every page in each browser and puts the pictures in <dir>/<browser>/.
 # With GUIDE_DOCKER=1 the browsers run in Playwright's own container image, so
 # nothing is installed on this machine; it only works together with GUIDE_OUT.
-# GUIDE_LANES=<n> takes that many pictures at once in each browser.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -65,13 +64,15 @@ shots() {
   # The image's browsers only work with the Playwright version it is named
   # after, so take the version from the installed package.
   docker run --rm --init --ipc=host --network=host --user "$(id -u):$(id -g)" \
-    -e HOME=/tmp -e GUIDE_URL -e GUIDE_EMAIL -e GUIDE_PASSWORD -e GUIDE_BROWSER -e GUIDE_OUT -e GUIDE_NOW -e GUIDE_LANES \
+    -e HOME=/tmp -e GUIDE_URL -e GUIDE_EMAIL -e GUIDE_PASSWORD -e GUIDE_BROWSER -e GUIDE_OUT -e GUIDE_NOW \
     -v "$root/web:$root/web:ro" -v "$out:$out" -w "$root/web" \
     "mcr.microsoft.com/playwright:v$(node -p 'require("playwright/package.json").version')-noble" \
     node scripts/guide-shots.mjs "$@"
 }
 out="$(cd "$GUIDE_OUT" && pwd)"
-# All browsers at once: they mostly wait for pages to come to rest.
+# All browsers at once: they mostly wait for pages to come to rest. In one
+# browser the pictures stay in order: with two windows, a few came out
+# different from run to run.
 failed=
 running=()
 for b in $GUIDE_BROWSERS; do
