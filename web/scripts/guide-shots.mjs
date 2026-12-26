@@ -197,16 +197,10 @@ const onConsole = (url, text) => {
   const own = ENGINE === "webkit" && text.startsWith("Refused to apply a stylesheet");
   (own ? refusedStyles : problems).push(`${url}: ${text}`);
 };
-async function newPage(ctx) {
-  const p = await ctx.newPage();
-  p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
-  p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));
-  return p;
-}
-
-/** Takes one picture, on a page of its own: Firefox keeps the mouse where the last click was, and would draw what lies there now as pointed at. */
-async function take(ctx, s, phone) {
-  const p = await newPage(ctx);
+async function take(p, s, phone) {
+  // Firefox keeps the mouse where the last picture's click was, and draws what
+  // lies there on this page as pointed at. Nothing in the corner changes.
+  await p.mouse.move(0, 0);
   await s.run(p);
   const path = `${OUT}${s.name}.png`;
   const opts = { animations: "disabled", caret: "hide" };
@@ -224,7 +218,6 @@ async function take(ctx, s, phone) {
     await p.setViewportSize({ width: 1280, height: 800 });
   }
   if (s.after) await s.after(p);
-  await p.close();
   console.log(`${ENGINE}: ${same ? "same as before:" : "wrote"}`, process.env.GUIDE_OUT ? path : path.replace(OUT, "web/public/guide/"));
 }
 
@@ -239,13 +232,14 @@ async function lane(shots, phone, storageState, signedIn = () => {}) {
   });
   // Only the date stands still; timers keep running.
   if (process.env.GUIDE_NOW) await ctx.clock.setFixedTime(new Date(process.env.GUIDE_NOW));
+  const p = await ctx.newPage();
+  p.on("console", (m) => m.type() === "error" && onConsole(p.url(), m.text()));
+  p.on("pageerror", (e) => problems.push(`${p.url()}: the page crashed: ${e.message}`));
   if (!storageState) {
-    const p = await newPage(ctx);
     await signIn(p);
-    await p.close();
     signedIn(await ctx.storageState());
   }
-  for (let s = shots.shift(); s; s = shots.shift()) await take(ctx, s, phone);
+  for (let s = shots.shift(); s; s = shots.shift()) await take(p, s, phone);
   await ctx.close();
 }
 

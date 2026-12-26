@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # What `cargo test` runs, with several test programs at the same time.
-# `cargo test` starts one after another, and most of them spend their time
-# waiting: for a server, a deadline, Git. Usage: scripts/test.sh [arguments
-# for cargo test]. TEST_JOBS=<n> sets how many run at once (default: one per
-# processor).
+# `cargo test` starts one after another, which leaves processors idle.
+# Usage: scripts/test.sh [arguments for cargo test]. TEST_JOBS=<n> sets how
+# many run at once (default: one per processor).
 #
 # Cargo builds the programs and calls this script to start each one (its
 # "runner" setting), so folder, environment and arguments are Cargo's own.
@@ -11,9 +10,16 @@
 # Doc tests come from a temporary folder of rustdoc's and run at once.
 set -euo pipefail
 
+# These send something every 50 to 100 ms to a server that hangs up after 300,
+# so they run one at a time and before the others, as `cargo test` runs them:
+# on a busy machine a pause could last that long without a bug.
+alone='dashboard_server serve'
+
 if [ -n "${TEST_NOTES:-}" ]; then # called by Cargo, or by rustdoc
   case "$1" in */rustdoctest*) exec "$@" ;; esac
-  note="$TEST_NOTES/$(printf %04d "$(find "$TEST_NOTES" -name '*.sh' | wc -l)").sh"
+  name="$(basename "$1")"
+  case " $alone " in *" ${name%-*} "*) when=alone ;; *) when=together ;; esac
+  note="$TEST_NOTES/$when-$(printf %04d "$(find "$TEST_NOTES" -name '*.sh' | wc -l)").sh"
   runner="$TEST_RUNNER_SETTING"
   unset TEST_NOTES TEST_RUNNER_SETTING "$runner"
   { export -p; printf 'cd %q\nexec' "$PWD"; printf ' %q' "$@"; echo; } >"$note"
@@ -39,7 +45,8 @@ one() {
   cat "$1.said"
 }
 export -f one
-find "$notes" -name '*.sh' | sort | xargs -P "${TEST_JOBS:-$(nproc)}" -I{} bash -c 'one {}'
+find "$notes" -name 'alone-*.sh' | sort | xargs -P 1 -I{} bash -c 'one {}'
+find "$notes" -name 'together-*.sh' | sort | xargs -P "${TEST_JOBS:-$(nproc)}" -I{} bash -c 'one {}'
 
 started="$(grep -cE '^ +Running ' "$notes/build.log" || true)"
 noted="$(find "$notes" -name '*.sh' | wc -l)"
