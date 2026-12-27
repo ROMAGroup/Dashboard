@@ -31,6 +31,16 @@ jobs:
       - name: no Python files
         run: bash scripts/no-python.sh
 
+  scripts:
+    # The scripts that run the tests and take the guide's pictures fail when
+    # what they start fails.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/test_test.sh
+      - run: scripts/guide-shots_test.sh
+
   changes:
     # Which parts of the repo a pull request touches, so the server and web
     # jobs run only when their inputs changed (handbook: speed.md). Pushes to
@@ -59,7 +69,7 @@ jobs:
           echo "$changed"
           touched() { if grep -qE "$1" <<<"$changed"; then echo true; else echo false; fi; }
           # The server builds health-report from crates/ with the pinned Rust, and scripts/test.sh runs its tests; both read workflows.
-          echo "server=$(touched '^(server/|crates/health-report/|scripts/test(_test)?\.sh$|rust-toolchain\.toml|\.github/)')" >> "$GITHUB_OUTPUT"
+          echo "server=$(touched '^(server/|crates/health-report/|scripts/test\.sh$|rust-toolchain\.toml|\.github/)')" >> "$GITHUB_OUTPUT"
           # A web test checks the guide's pages against the demo data in seed.rs.
           echo "web=$(touched '^(web/|scripts/|\.github/|server/src/sourcecontrol/seed\.rs$)')" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
@@ -80,7 +90,6 @@ jobs:
           workspaces: server
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: ../scripts/test_test.sh
       - run: ../scripts/test.sh
 
   crates:
@@ -168,7 +177,6 @@ jobs:
           workspaces: server
           shared-key: server
           save-if: false
-      - run: scripts/guide-shots_test.sh
       - run: scripts/guide-shots.sh
         env:
           GUIDE_BROWSERS: chromium firefox webkit
@@ -211,7 +219,7 @@ jobs:
   budget:
     # Fails a run that breaks the time budgets and shows every job's time
     # in the run summary (handbook: speed.md).
-    needs: [repo-standard, no-python, changes, server, crates, web, guide-pictures, guide]
+    needs: [repo-standard, no-python, scripts, changes, server, crates, web, guide-pictures, guide]
     if: ${{ !cancelled() }}
     permissions:
       actions: read
