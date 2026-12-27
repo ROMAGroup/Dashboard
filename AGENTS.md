@@ -18,7 +18,8 @@ import it.
 # Each block runs from the repo root.
 # server (Rust: the version in rust-toolchain.toml)
 cd server
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && ../scripts/test.sh
+# (cargo test, with several test programs at once)
 
 # shared crates: report format and the dashboard-report uploader
 for c in crates/health-report crates/dashboard-report; do
@@ -43,7 +44,7 @@ cargo run                # http://localhost:8080
 ```
 CI runs the same commands. On a PR it skips the server job when nothing under
 `server/`, `crates/health-report/` or `.github/` changed, nor
-`rust-toolchain.toml`, and the web job when
+`rust-toolchain.toml` or `scripts/test.sh`, and the web job when
 nothing under `web/`, `scripts/` or `.github/`, nor the demo data in
 `server/src/sourcecontrol/seed.rs`, changed; `main` always runs everything.
 Slow jobs fail the run: handbook

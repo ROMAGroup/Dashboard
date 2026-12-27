@@ -31,6 +31,16 @@ jobs:
       - name: no Python files
         run: bash scripts/no-python.sh
 
+  scripts:
+    # The scripts that run the tests and take the guide's pictures fail when
+    # what they start fails.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/test_test.sh
+      - run: scripts/guide-shots_test.sh
+
   changes:
     # Which parts of the repo a pull request touches, so the server and web
     # jobs run only when their inputs changed (handbook: speed.md). Pushes to
@@ -58,8 +68,8 @@ jobs:
           changed="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE"...HEAD)"
           echo "$changed"
           touched() { if grep -qE "$1" <<<"$changed"; then echo true; else echo false; fi; }
-          # The server builds health-report from crates/ with the pinned Rust; both read workflows.
-          echo "server=$(touched '^(server/|crates/health-report/|rust-toolchain\.toml|\.github/)')" >> "$GITHUB_OUTPUT"
+          # The server builds health-report from crates/ with the pinned Rust, and scripts/test.sh runs its tests; both read workflows.
+          echo "server=$(touched '^(server/|crates/health-report/|scripts/test\.sh$|rust-toolchain\.toml|\.github/)')" >> "$GITHUB_OUTPUT"
           # A web test checks the guide's pages against the demo data in seed.rs.
           echo "web=$(touched '^(web/|scripts/|\.github/|server/src/sourcecontrol/seed\.rs$)')" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
@@ -80,7 +90,7 @@ jobs:
           workspaces: server
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: ../scripts/test.sh
 
   crates:
     # The report format and the uploader CLI the GitHub Action builds.
@@ -148,10 +158,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install --no-self-update # the version in rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: server
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -159,6 +165,18 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
         working-directory: web
+      # The image comes in while the server is built. The script starts it by
+      # the same name and waits for what is still on its way.
+      - run: nohup docker pull -q "mcr.microsoft.com/playwright:v$(node -p 'require("playwright/package.json").version')-noble" >/dev/null 2>&1 &
+        working-directory: web
+      - run: rustup toolchain install --no-self-update # the version in rust-toolchain.toml
+      # The server job's cache: this job runs on pull requests only, so one of
+      # its own is never on main, where every new pull request looks for it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          shared-key: server
+          save-if: false
       - run: scripts/guide-shots.sh
         env:
           GUIDE_BROWSERS: chromium firefox webkit
@@ -201,7 +219,7 @@ jobs:
   budget:
     # Fails a run that breaks the time budgets and shows every job's time
     # in the run summary (handbook: speed.md).
-    needs: [repo-standard, no-python, changes, server, crates, web, guide-pictures, guide]
+    needs: [repo-standard, no-python, scripts, changes, server, crates, web, guide-pictures, guide]
     if: ${{ !cancelled() }}
     permissions:
       actions: read
