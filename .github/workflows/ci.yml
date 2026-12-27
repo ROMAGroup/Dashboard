@@ -58,8 +58,8 @@ jobs:
           changed="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE"...HEAD)"
           echo "$changed"
           touched() { if grep -qE "$1" <<<"$changed"; then echo true; else echo false; fi; }
-          # The server builds health-report from crates/ with the pinned Rust; both read workflows.
-          echo "server=$(touched '^(server/|crates/health-report/|rust-toolchain\.toml|\.github/)')" >> "$GITHUB_OUTPUT"
+          # The server builds health-report from crates/ with the pinned Rust, and scripts/test.sh runs its tests; both read workflows.
+          echo "server=$(touched '^(server/|crates/health-report/|scripts/test\.sh$|rust-toolchain\.toml|\.github/)')" >> "$GITHUB_OUTPUT"
           # A web test checks the guide's pages against the demo data in seed.rs.
           echo "web=$(touched '^(web/|scripts/|\.github/|server/src/sourcecontrol/seed\.rs$)')" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
