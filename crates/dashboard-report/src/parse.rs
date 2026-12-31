@@ -3,6 +3,7 @@
 //! file into the small summary the Dashboard needs, never the raw content.
 
 use std::collections::BTreeMap;
+use std::error::Error;
 
 use health_report::{
     Benchmark, Coverage, Diagnostics, Failure, SecurityScan, Suite, clean, limits,
@@ -20,6 +21,16 @@ fn attr(e: &BytesStart, name: &[u8]) -> Option<String> {
                 .ok()
                 .map(|v| v.into_owned())
         })
+}
+
+/// What is wrong with the XML. The error itself names only the kind; the detail
+/// is its source. That can hold the name of a tag or attribute, never a text or
+/// an attribute's value: what this returns ends up in CI logs.
+fn reason(e: &quick_xml::Error) -> String {
+    match e.source() {
+        Some(detail) => format!("{e}: {detail}"),
+        None => e.to_string(),
+    }
 }
 
 type RawSuite = (String, Option<u64>, Vec<Case>);
@@ -81,9 +92,13 @@ pub fn junit(xml: &str, group: Option<&str>) -> Result<Vec<Suite>, String> {
     let mut case: Option<Case> = None;
     let mut in_msg = false;
     loop {
-        let ev = reader
-            .read_event()
-            .map_err(|e| format!("invalid XML at byte {}: {e}", reader.buffer_position()))?;
+        let ev = reader.read_event().map_err(|e| {
+            format!(
+                "invalid XML at byte {}: {}",
+                reader.buffer_position(),
+                reason(&e)
+            )
+        })?;
         match ev {
             Event::Start(e) if e.name().as_ref().as_bytes() == b"testsuite" => {
                 suites.push(suite_head(&e));
@@ -240,7 +255,7 @@ pub fn coverage(text: &str) -> Result<Coverage, String> {
         loop {
             match reader
                 .read_event()
-                .map_err(|e| format!("coverage XML: {e}"))?
+                .map_err(|e| format!("coverage XML: {}", reason(&e)))?
             {
                 Event::Start(e) | Event::Empty(e)
                     if e.name().as_ref().as_bytes() == b"coverage" =>
@@ -456,6 +471,23 @@ password=hunter2</failure>
         assert!(
             junit("<testsuite><testcase", None).is_err()
                 || junit("<testsuite><testcase", None).unwrap().len() <= 1
+        );
+    }
+
+    #[test]
+    fn broken_xml_says_what_is_wrong_and_no_more() {
+        let secret = r#"<testsuite><testcase name="a"><failure message="hunter2">hunter2"#;
+        assert_eq!(
+            junit(&format!("{secret}</fail>"), None).unwrap_err(),
+            "invalid XML at byte 71: ill-formed XML: expected `</failure>`, but `</fail>` was found"
+        );
+        assert_eq!(
+            junit(&format!("{secret}<b c=\"hunter2>"), None).unwrap_err(),
+            "invalid XML at byte 78: syntax error: attribute value not closed: `\"` not found before end of input"
+        );
+        assert_eq!(
+            coverage("<report>hunter2</coverage>").unwrap_err(),
+            "coverage XML: ill-formed XML: expected `</report>`, but `</coverage>` was found"
         );
     }
 
