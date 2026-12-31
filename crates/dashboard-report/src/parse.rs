@@ -24,11 +24,14 @@ fn attr(e: &BytesStart, name: &[u8]) -> Option<String> {
 }
 
 /// What is wrong with the XML. The error itself names only the kind; the detail
-/// is its source. That can hold the name of a tag or attribute, never a text or
-/// an attribute's value: what this returns ends up in CI logs.
+/// is its source. For a wrong end tag that quotes the file, all from `</` to the
+/// next `>`, and this ends up in CI logs: so it is redacted, short and one line.
 fn reason(e: &quick_xml::Error) -> String {
     match e.source() {
-        Some(detail) => format!("{e}: {detail}"),
+        Some(detail) => {
+            let detail = clean(&detail.to_string(), limits::NAME_CHARS);
+            format!("{e}: {}", detail.replace(['\n', '\t'], " "))
+        }
         None => e.to_string(),
     }
 }
@@ -488,6 +491,16 @@ password=hunter2</failure>
         assert_eq!(
             coverage("<report>hunter2</coverage>").unwrap_err(),
             "coverage XML: ill-formed XML: expected `</report>`, but `</coverage>` was found"
+        );
+        // A wrong end tag is quoted up to its bracket, whatever is in it.
+        assert_eq!(
+            coverage("<report></ the\n::error::text\npassword=hunter2 >").unwrap_err(),
+            "coverage XML: ill-formed XML: expected `</report>`, but `</ the ::error::text password=[REDACTED] was found"
+        );
+        let long = coverage(&format!("<report></{}>", "long ".repeat(500))).unwrap_err();
+        assert_eq!(
+            long.chars().count(),
+            "coverage XML: ill-formed XML: ".len() + 200
         );
     }
 
