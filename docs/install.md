@@ -96,7 +96,8 @@ To go back to a copy, which is from before whatever you took away since:
    `-shm` files beside it somewhere safe.
 3. Run `dashboard-server restore <copy>`. It signs everyone out and ends all
    invites, reset links, calendar links, badge keys and the tokens that upload
-   or read reports.
+   or read reports. New entries and teams get numbers from 10,000 further on, so
+   that a link to something made after the copy doesn't open something else.
    For example, in a terminal in the app's folder:
    `.\dashboard-server restore data\backups\<name of the copy>` on Windows,
    `./dashboard-server restore data/backups/<name of the copy>` elsewhere.

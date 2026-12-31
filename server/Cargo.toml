@@ -40,8 +40,17 @@ chrono = "0.4"
 http-body-util = "0.1"
 rsa = "0.10"
 
+# Backtraces keep file and line; what only a debugger reads makes every test
+# program slower to build.
+[profile.dev]
+debug = "line-tables-only"
+# Every API test starts with a new database.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
 # RSA key generation in tests is slow unoptimized.
-[profile.dev.package.num-bigint-dig]
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
 opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3

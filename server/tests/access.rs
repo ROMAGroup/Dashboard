@@ -61,6 +61,8 @@ impl Studio {
             id: 1,
             cookie: cookie(&r),
         };
+        let small = include_str!("small_numbers.sql");
+        state.db.with(|c| Ok(c.execute_batch(small)?)).unwrap();
         Studio { state, app, admin }
     }
 

@@ -22,7 +22,12 @@ const OUT = process.env.GUIDE_OUT
 const ENGINE = process.env.GUIDE_BROWSER || "chromium";
 const only = process.argv.slice(2);
 
-const wait = (p) => p.waitForLoadState("networkidle").then(() => p.waitForTimeout(250));
+/** A moment for the page to settle, which ends only once it has drawn twice: on a busy machine the moment alone isn't enough. */
+const settle = async (p, ms) => {
+  await p.waitForTimeout(ms);
+  await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+};
+const wait = (p) => p.waitForLoadState("networkidle").then(() => settle(p, 250));
 const go = async (p, path) => {
   await p.goto(BASE + path);
   await wait(p);
@@ -36,7 +41,7 @@ const SHOTS = [
     run: async (p) => {
       await go(p, "/");
       await p.getByRole("button", { name: /^New/ }).first().click();
-      await p.waitForTimeout(250);
+      await settle(p, 250);
     },
     clip: { x: 0, y: 0, width: 640, height: 480 },
   },
@@ -45,7 +50,7 @@ const SHOTS = [
     run: async (p) => {
       await go(p, "/notes?new=note");
       await p.locator(".panel input, .panel textarea").first().fill("Playtest feedback, week 3");
-      await p.waitForTimeout(200);
+      await settle(p, 200);
     },
   },
   {
@@ -66,7 +71,7 @@ const SHOTS = [
       await go(p, "/");
       await p.keyboard.press("Control+k");
       await p.keyboard.type("play");
-      await p.waitForTimeout(500);
+      await settle(p, 500);
     },
   },
   {
@@ -74,7 +79,7 @@ const SHOTS = [
     run: async (p) => {
       await go(p, "/");
       await p.locator(".lens-btn").click();
-      await p.waitForTimeout(250);
+      await settle(p, 250);
     },
     clip: { x: 640, y: 0, width: 640, height: 520 },
   },
@@ -90,7 +95,7 @@ const SHOTS = [
       const reg = p.locator("li.regulation").first();
       await reg.getByRole("button", { name: "Read" }).click();
       await reg.locator("summary").click();
-      await p.waitForTimeout(200);
+      await settle(p, 200);
     },
     element: "li.regulation",
   },
@@ -133,7 +138,7 @@ const SHOTS = [
     run: async (p) => {
       await go(p, "/settings");
       await p.getByRole("heading", { name: "Install the app" }).evaluate((h) => h.closest("section").scrollIntoView({ block: "center" }));
-      await p.waitForTimeout(250);
+      await settle(p, 250);
     },
   },
 ];

@@ -72,7 +72,16 @@ fn query_where(
     let records = if user.can("entries.view_all") {
         "a.visibility != 'admin'".to_string()
     } else {
-        user.visibility_sql("a")
+        // A team can have the number of one that was deleted before
+        // `db::NEXT_TEAM`, and what is from before the team is the other's.
+        // Of the second it was made in, only what follows the row that says
+        // so; where there is none nobody can tell, so that stays hidden.
+        format!(
+            "({} AND (a.visibility != 'team' OR EXISTS (SELECT 1 FROM teams t WHERE t.id = a.team_id
+                AND (a.at > t.created_at OR (a.at = t.created_at AND a.id > (SELECT MAX(c.id) FROM activity c
+                    WHERE c.at = t.created_at AND c.team_id = t.id AND c.action = 'team.created'))))))",
+            user.visibility_sql("a")
+        )
     };
     let snapshot = if user.can("people.manage") {
         format!("({records} OR a.visibility = 'admin')")

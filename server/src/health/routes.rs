@@ -37,7 +37,7 @@ use crate::AppState;
 use crate::activity::{self, Act};
 use crate::auth::{self, CurrentUser};
 use crate::crypto;
-use crate::db::now;
+use crate::db::{next_by_clock, now};
 use crate::error::{AppError, AppResult};
 use crate::model::Visibility;
 use crate::routes::{ensure_unchanged, version};
@@ -1401,8 +1401,8 @@ pub async fn create(
             let n = now();
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO projects (slug, name, description, repo, default_branch, visibility, team_id, policy, created_by, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                &format!("INSERT INTO projects (id, slug, name, description, repo, default_branch, visibility, team_id, policy, created_by, created_at, updated_at)
+                 VALUES ({}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)", next_by_clock("projects")),
                 params![slug, c.name, c.description, c.repo, c.branch, c.visibility, c.team_id,
                         c.policy.unwrap_or_else(|| "{}".into()), user.id, n],
             )

@@ -217,6 +217,8 @@ async fn wrong_passwords_are_written_in_the_end() {
 #[tokio::test]
 async fn a_removed_reading_or_comment_leaves_a_trace_but_not_its_words() {
     let (s, avery) = studio().await;
+    let small = include_str!("small_numbers.sql");
+    s.state.db.with(|c| Ok(c.execute_batch(small)?)).unwrap();
     let monitor = json!({ "kind": "monitor", "title": "Players" });
     s.send(&avery, "POST", "/api/entries", monitor).await;
     s.send(
